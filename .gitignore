@@ -1,0 +1,45 @@
+# Python, tools and caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Editor and assistant settings, local to this machine
+.claude/settings.local.json
+.vscode/
+.idea/
+
+# Secrets: never commit keys, tokens or sealed key files
+*.sealed
+master_keys*
+*_token
+*.token
+*.pem
+*.key
+*.p12
+.env
+.env.*
+local/
+
+# Runtime data: SQLite databases (PCS state holds plaintext buffers), traces, scratch runs
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+demo/trace.jsonl
+traces/
+results/**/*.jsonl
+results/tmp/
+
+# Reference papers kept next to the code, not part of the project
+/3167971.md
+/survey_2014.md
+/survey_2017.md
+/Lightweight_Multi-Keyword_Ranking_Searchable_Encryption_for_Internet_of_Vehicles.md
+/Traceable_and_Revocable_Dynamic_Searchable_Symmetric_Encryption_With_Forward_Privacy_and_Conjunctive_Query_for_Internet_of_Vehicles.md

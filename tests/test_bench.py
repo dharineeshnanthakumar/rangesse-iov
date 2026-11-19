@@ -1,0 +1,97 @@
+"""The evaluation harness: the storage model, the instrumentation and a smoke run of --quick."""
+
+import csv
+import json
+import os
+import random
+from pathlib import Path
+
+import pytest
+
+from rangesse import crypto
+from rangesse.config import Config
+from rangesse.encoding import IndexTuple, Node, Op
+from rangesse.eval import bench
+from rangesse.eval.instrument import Probe, crypto_timer
+from rangesse.eval.storage_model import I1_ENTRY_BYTES, I2_ENTRY_BYTES, i1_entries, i2_entries
+from rangesse.index import build_index
+from rangesse.storage.memory import MemoryStorage
+
+
+@pytest.mark.parametrize("x", [2, 3, 4])
+@pytest.mark.parametrize("n", [1, 2, 3, 7, 64, 65, 300, 1000])
+def test_storage_model_counts_what_a_build_stores(n: int, x: int) -> None:
+    gen = random.Random(n * 10 + x)
+    values = [gen.randrange(256) for _ in range(n)]
+    tuples = [IndexTuple(Op.INS, os.urandom(16), v, 1) for v in values]
+    built = build_index(tuples, os.urandom(32), Config(x=x, i1_mode="remote"))
+    assert built.i1 is not None
+    assert len(built.i2) == i2_entries(n, x)
+    assert len(built.i1) == i1_entries(values, 256, x)
+    assert {len(lbl) + len(v) for lbl, v in built.i2} == {I2_ENTRY_BYTES}
+    assert {len(lbl) + len(v) for lbl, v in built.i1} == {I1_ENTRY_BYTES}
+
+
+def test_probe_counts_calls_and_items() -> None:
+    probe = Probe(MemoryStorage(), cs_side=True)
+    probe.put_payloads([(b"\x01" * 16, b"abc")])
+    probe.get_payloads([b"\x01" * 16, b"\x02" * 16])
+    stat = probe.stat("get_payloads")
+    assert stat.count == 1 and stat.items_in == 2 and stat.items_out == 1 and stat.bytes_out == 3
+    assert probe.seconds() > 0
+    probe.reset()
+    assert probe.seconds() == 0 and probe.stat("get_payloads").count == 0
+
+
+def test_crypto_timer_counts_pcs_work_only_and_restores() -> None:
+    original = crypto.prf
+    probe = Probe(MemoryStorage(), cs_side=True)
+    with crypto_timer() as clock:
+        crypto.token(b"k" * 32, Node(0, 0))  # PCS-side: counted
+        pcs_calls = clock.calls
+        assert pcs_calls >= 1
+        probe.search(b"\x00" * 16, "I2", b"\x00" * 32)  # the CS computes a label: not counted
+        assert clock.calls == pcs_calls
+    assert crypto.prf is original
+
+
+def test_estimate_runs_nothing(capsys: pytest.CaptureFixture[str]) -> None:
+    assert bench.main(["--full", "--estimate"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["profile"] == "full" and plan["largest E1 directory n"] == 2**20
+
+
+def read_rows(path: Path) -> list[dict[str, str]]:
+    with open(path, newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def test_quick_profile_smoke(tmp_path: Path) -> None:
+    """The whole --quick run: every experiment writes its CSV, metadata and summary table."""
+    assert bench.main(["--quick", "--out", str(tmp_path)]) == 0
+    ids = ["E1_storage", "E2_build", "E3_query", "E4_fetch", "E5_tradeoffs"]
+    summary = (tmp_path / "SUMMARY.md").read_text()
+    assert "localhost" in summary
+    for exp_id in ids:
+        rows = read_rows(tmp_path / f"{exp_id}.csv")
+        assert rows, exp_id
+        meta = json.loads((tmp_path / f"{exp_id}.json").read_text())
+        for key in ("environment", "configs", "seeds", "repeats", "warmup", "backends", "columns"):
+            assert key in meta, (exp_id, key)
+        env = meta["environment"]
+        assert env["python"] and env["cpu"] and "git_commit" in env
+        assert meta["repeats"] >= 5 and meta["configs"]
+        assert f"## {exp_id}" in summary
+    e1 = read_rows(tmp_path / "E1_storage.csv")
+    assert [int(r["n"]) for r in e1][-1] == 2**20
+    e3 = read_rows(tmp_path / "E3_query.csv")
+    assert {r["backend"] for r in e3} == {"sqlite", "http"}
+    assert {r["i1_mode"] for r in e3} == {"local", "remote"}
+    assert {r["route"] for r in e3} == {"all", "scoped"}
+    assert all(int(r["samples"]) >= 5 for r in e3)
+    e3_meta = json.loads((tmp_path / "E3_query.json").read_text())
+    assert e3_meta["workloads"] and all("seed" in w for w in e3_meta["workloads"])
+    e4 = read_rows(tmp_path / "E4_fetch.csv")
+    assert {r["workload"] for r in e4} >= {"uniform", "realistic", "fixed_width_10"}
+    live_only = [r for r in e4 if r["fetch_policy"] == "live_only" and r["overhead"]]
+    assert all(float(r["overhead"]) == 1.0 for r in live_only)

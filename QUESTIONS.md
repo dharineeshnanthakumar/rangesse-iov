@@ -1,0 +1,202 @@
+# Spec questions
+
+Each entry: the question, and the reading the code follows. Code locations are marked
+`# SPEC-QUESTION: <n>`. Entries 1–40 were reviewed and accepted (#10 and #19 with changes); entries without
+a resolved mark are still open and follow the conservative reading until answered.
+
+1. **[Resolved]** **Which spec?** The repo root holds `Protocol Specification ... (v0.2).md` (edge/vehicle/TP design);
+   `docs/SPEC.md` is v0.1 "Phase 1". *Resolution:* `docs/SPEC.md` is authoritative; the root file is ignored.
+   (The v0.2 file has since moved to `docs/archive/`.)
+2. **[Resolved]** **Payload byte layout (§5).** No widths for `len(data)` or for `a` inside the payload; the `P - 32`
+   data cap suggests a 32-byte header. *Resolution:* `vid(8) ‖ ts(int64,8) ‖ a(uint16,2) ‖ len(uint32,4) ‖
+   reserved zeros(10)`, then data, then zero padding to P. Decoding rejects non-zero reserved/padding bytes.
+   (`rangesse/encoding.py`)
+3. **[Resolved]** **HKDF salt / info encoding (§4).** *Resolution:* salt = None (RFC 5869 zero salt), L = 32, info = ASCII
+   label ‖ raw 16-byte id; all integers big-endian, node starts and I1 positions unsigned. (`rangesse/crypto.py`)
+4. **[Resolved]** **Passphrase sealing of master keys (§4).** HKDF is not a password KDF. *Resolution:* scrypt
+   (n=2^15, r=8, p=1, from `cryptography`) + AES-256-GCM, file = `RSMK1 ‖ salt ‖ nonce ‖ ct`.
+5. **[Resolved]** **Payload re-encryption on crash retry (§4 vs test 8).** *Resolution:* the payload ciphertext is
+   persisted at the PCS before upload; a retried build re-uploads identical bytes, never re-seals. (M5)
+6. **[Resolved]** **Rekey deletes old payloads before the manifest switch (§7.5 step 5 vs §11).** *Resolution:* old-rid
+   payloads are deleted in step 8, directory rid changes happen in the step-7 transaction. (M5)
+7. **[Resolved]** **Deleting old indexes while older snapshots are in use (§7.5 steps 7–8).** *Resolution:* CS deletion of
+   old indexes and purge sets is deferred until no query holds a snapshot that references them. (M5)
+   *Addition (requested for M5):* a snapshot holds cleanup back for at most `snapshot_timeout_s` (config, default
+   60 s). A query that runs past it raises `SnapshotExpired` instead of returning a partial result. Cleanup runs
+   after every build and merge, at startup, and on `collect_garbage()`; in M6 the scheduler will also call it, so
+   a deletion held back by a long query is not left waiting for the next build. (`rangesse/pcs/core.py`)
+8. **[Resolved]** **Delete of a record in the closing buffer (§7.2 step 2 vs §7.3).** *Resolution:* directory location
+   distinguishes `open` / `closing`; a delete hitting `closing` writes a tombstone as for an indexed record. (M4)
+9. **[Resolved]** **Delete racing a merge with rekey.** *Resolution:* deletes and build/merge commits share a maintenance
+   lock. (M4/M5)
+10. **[Resolved]** **I2 dummy rid source (§6.5).** "Random real tuple" may be a DEL whose payload is absent, and a
+    tombstone-only batch has nothing else. *Resolution:* the rid comes from an INS tuple of the same index whenever
+    any exists; DEL tuples are used only when the index has no INS (a tombstone-only batch). A missing payload for
+    a non-live rid is not an integrity error. (`rangesse/dictionary.py`; M2/M4)
+11. **[Resolved]** **immediate_purge vs in-flight query (§7.2 step 4).** *Resolution:* a missing payload for a rid that is no
+    longer LIVE in the directory is silently dropped; for a LIVE rid it is an integrity error. (M4)
+12. **[Resolved]** **Where is clamping "recorded" (§5)?** *Resolution:* a counter in admin `stats` only.
+13. **[Resolved]** **How is test 7 judged?** Small speeds collide with sizes. *Resolution:* trace key/type whitelist; search
+    for workload vid bytes, data bytes and encoded tuples (raw/hex/base64); no numeric field equals a record ts
+    (trace time is float seconds). (M6)
+14. **[Resolved]** **Transport (§4).** TLS 1.3 + client auth is required; PCS→CS auth unspecified. *Resolution (pending your
+    confirmation):* bearer tokens for DO, DU, admin and PCS→CS; TLS optional via uvicorn certs, off on localhost.
+15. **[Resolved]** **Worked-example tie order (§9).** r0–r2 share a = 2, so position 2 is random. *Resolution:* the test
+    asserts fetched = {rid at pos 2} ∪ {r3, r4, r5} with that rid ∈ {r0, r1, r2}. (M3)
+16. **[Resolved]** **T_late / T_skew / data cap** are in §5, not the §3 table. *Resolution:* added to `Config` with §5
+    defaults (`t_late_ms`, `t_skew_ms`; `max_data_len = P - 32`).
+17. **[Resolved]** **Snapshot scope (§7.4).** *Resolution:* a query snapshot captures manifest + open + closing buffer
+    atomically under a short lock. (M4)
+18. **[Resolved]** **Second `src` candidate is never returned (§6.2).** The spec says the candidate c - 2^(k-1) "is
+    only ever chosen near the right edge", but a brute-force count over every range for M = 2 to 1024 returned it
+    0 times. If it contained [lo, hi], the range would fit in the aligned level-(k-1) node starting at c, which is
+    checked earlier. *Resolution:* the branch is removed from `src` only (`covers` keeps both candidates), and the
+    end of the loop raises `AssertionError`. Results are unchanged. (`rangesse/tdag.py`)
+19. **[Resolved]** **`name` in the trace (§8).** The trace field list is (time, call, index_id, token, rids, sizes), but the CS also
+    receives the dictionary name (I1 or I2) in `put_dict`, `search` and `dump_dict`, and §10 distinguishes I1 from
+    I2 tokens. *Resolution for now:* the trace has a `name` field, so that it stays the full adversary view; trace
+    `sizes` holds `count` and `bytes`. (`rangesse/storage/trace.py`)
+    *Accepted, with an addition:* `sizes` also covers responses (`resp_count`, `resp_bytes`, `missing_count`).
+    Standing rule: anything the CS receives or sends goes into the trace, without a question; a question is raised
+    only if the CS sees something §10 does not list.
+20. **[Resolved]** **Things the CS sees that §10 does not list.** The "Index upload" row lists index_id, entry counts and time, but
+    the CS also receives each entry's label and ciphertext, in upload order. The "Payload fetch" row lists the rids
+    requested, but the CS also knows which of them it no longer holds; a miss happens only under `immediate_purge`
+    in Phase 1. Labels look random before a token arrives and values are AEAD ciphertext of fixed width, and neither
+    can be avoided by this construction, so this looks like a gap in §10's wording rather than extra leakage. Should
+    §10 list them? *Resolution for now:* behaviour unchanged, and all of it is in the trace (`labels`, `missing`;
+    ciphertext by size). (`rangesse/storage/trace.py`)
+    *Accepted:* no code change; §10's wording will be updated.
+21. **[Resolved]** **Remote mode reveals empty indexes (§7.4 step 3.2 vs §10).** When no I1 entry matches, the PCS sends a random
+    token in place of tk2. A random token matches no label, so the CS returns an empty list, while a real tk2 always
+    returns at least one value. The CS can therefore tell that this index had no tuple in [lo, hi], which §10 lists
+    only for local mode ("Skipped index"). The random token hides the round count, but not the outcome. This also
+    affects the open item "Uniform tokens for indexes with no match" (§13), since a random token would not achieve
+    it for local mode either. Should §10 list this for remote mode, or should the empty case return real entries?
+    *Resolution for now:* implemented as §7.4 says; the trace shows it (`resp_count` = 0). (`rangesse/index.py`)
+    *Accepted:* behaviour stays exactly as §7.4 says; §10 will state that, in both modes, the CS learns which
+    indexes had no match.
+22. **[Resolved]** **`immediate_purge` for a record in the closing buffer (§7.2 step 4 vs §7.3 step 3).** Under #8 such a delete
+    writes a tombstone, but the payload may not be on the CS yet, so purging at delete time could run before the
+    upload and leave the payload there. *Resolution for now:* the purge waits for the batch commit; a crash in between
+    leaves the payload until consolidation removes it. (`rangesse/pcs/core.py`)
+    *Accepted:* no code change.
+23. **[Resolved]** **The CS can count deletes per batch (§7.3 vs §10).** §10's "Delete" row says the CS learns nothing at delete
+    time, and it lists the two counts separately: new records in the payload upload, and I2 entries in the index
+    upload. But the padded I2 entry count depends only on n and rises strictly with it (checked for x = 2 up to
+    n = 2048), so the CS recovers n exactly. n minus the new records is the number of tombstones in that batch, at the
+    next build. A tombstone-only batch is plain to see: an index upload with no payload upload. *Resolution for now:*
+    implemented as §7.3 says. (`rangesse/pcs/core.py`)
+    *Accepted:* no code change; §10 will state that the CS learns the number of tombstones per batch.
+24. **[Resolved]** **When a cancelled record leaves the directory (§7.5 step 3 vs step 7).** Step 3 says to remove the directory
+    entry of a cancelled record, but step 7 is the atomic update. Removing it at step 3 means a crash before step 7
+    leaves the old indexes in the manifest with records the directory no longer knows. *Resolution for now:* the
+    removal happens inside the step-7 transaction, as for #6. (`rangesse/pcs/state.py`)
+25. **[Resolved]** **How the DO deletes a rekeyed record (§7.2 vs §7.5 step 5).** The DO deletes by the rid it was given at
+    insert, but with `rekey_payloads` on, step 5 gives the record a new rid and nothing tells the DO. As written,
+    every rekeyed record can no longer be deleted: its original rid is unknown to the directory. *Resolution for
+    now:* the PCS keeps a private alias table, from the rid the DO was given to the current rid, updated in the
+    step-7 transaction and cleaned when the record is cancelled. `delete` resolves through it. Nothing changes on
+    the CS. (`rangesse/pcs/state.py`)
+    *Accepted, and changed:* instead of a separate table, the record directory is keyed by the rid the DO was
+    given (its handle, which never changes) and stores the current storage rid as a field. Rekeying updates that
+    field in the step-7 transaction; `delete` looks the handle up. (`rangesse/pcs/state.py`)
+26. **[Resolved]** **Rekeying reveals deletions to the CS (§7.5 step 5 vs §10).** With `rekey_payloads` on, the merge downloads the
+    payload of every LIVE survivor, and DELETE_PENDING records keep their rid and are not downloaded. The CS knows
+    which rids belong to the merged indexes (from each index's payload upload), so the rids not fetched, minus the
+    purge set, are records deleted whose tombstone is in another index. §10 says the CS learns nothing at delete
+    time, and its consolidation row does not list this. *Resolution for now:* implemented as §7.5 says.
+    (`rangesse/pcs/core.py`)
+    *Accepted:* no code change.
+27. **[Resolved]** **Orphans the PCS never logged (§8 vs recovery).** Recovery should delete any index on the CS that the manifest
+    does not reference. The storage API of §8 has no call that lists indexes, so the PCS finds orphans through its
+    own log: every index_id is recorded before its upload, so every orphan a crash or failed upload can leave is
+    found. An index that reaches the CS without that log entry (planted there, or from a lost PCS database)
+    cannot be found. Should §8 gain an eighth call that lists index_ids? *Resolution for now:* seven calls, as §8
+    says; the direct test for a planted index is marked as an expected failure until this is decided.
+    (`rangesse/pcs/core.py`, `tests/test_recovery.py`)
+    *Accepted:* no eighth call. A planted index or a lost PCS database is outside the threat model (spec 7.6). The
+    planted-index test is removed; the logged-orphan test stays; the README lists the limitation.
+28. **[Resolved]** **What `force_consolidate` forces (§8 admin).** §8 lists `force_consolidate` but does not say whether it ignores
+    the threshold of s indexes per level. *Resolution for now:* it runs consolidation (§7.5) immediately, with the
+    same threshold: it merges only levels that hold s indexes. `scripts/run_local.sh` sets s = 3 so the services
+    demo has something to merge after its two batches and one tombstone batch. (`rangesse/pcs/server.py`)
+    *Accepted:* `force_consolidate` stays the normal merge (spec 8).
+
+## Code against spec v0.1.1 (checked after M6)
+
+Each entry is a place where the code does not match the spec as it now reads. No code was changed; each
+needs a decision: change the code, or change the spec. Ordered by how much they matter.
+
+29. **[Resolved]** **A handle is the storage rid (§1, §5 tuple, §7.1 step 2, §10 payload upload, §11).** The spec gives each record
+    two independent random ids: a handle for the DO and a storage rid for the CS, and says handles never leave the
+    PCS-to-DO channel and that storage rids are unlinked to handles. The code draws one value and uses it as both:
+    `PCS.insert_many` returns the storage rid as the handle, and the directory row is `(handle = rid, rid)`. A
+    check with 5,000 records found all 5,000 handles stored on the CS as payload rids. Rekeying changes the storage
+    rid later, but only for LIVE records and only with `rekey_payloads` on. (`rangesse/pcs/core.py`
+    `insert_many`, `rangesse/pcs/state.py` `add_records`)
+    *Fixed in code:* the handle and the storage rid are drawn independently at insert; `delete` looks the handle up. `tests/test_handles.py` checks that no handle appears in anything the CS stores or traces, and test 7 now also scans the CS database file.
+30. **[Resolved]** **The admin listener has no bearer token (§4 transport).** §4 says DO, DU and admin authenticate to the PCS with
+    a bearer token. The admin endpoints check only that the client address is loopback, with no token. (§8 says
+    admin is local only, which the code does.) (`rangesse/pcs/server.py` `create_admin_app`)
+    *Fixed in code:* every admin request needs a loopback address and the admin bearer token (`--admin-token-file`; the server keeps only its hash).
+31. **[Resolved]** **No TLS (§4 transport).** §4 allows running without TLS on localhost only; any other deployment must use TLS
+    1.3. Neither server has a TLS option, and both accept `--host` set to a non-loopback address and then serve
+    plain HTTP. The HTTP client would use TLS for an `https://` URL, but nothing can serve one.
+    (`rangesse/pcs/server.py`, `rangesse/cloud/server.py`, `scripts/run_local.sh`)
+    *Fixed in code:* both servers take `--tls-cert` and `--tls-key` and then accept TLS 1.3 only. Without TLS they refuse a non-loopback address unless `--insecure` is given, and they check this before opening anything. The PCS verifies the CS with `--cs-ca-file`; the clients take `verify`.
+32. **[Resolved]** **No `collect_garbage` admin endpoint (§8).** §8 lists `collect_garbage` among the admin calls. The code has
+    `PCS.collect_garbage()` and the scheduler runs it every Delta, but the admin listener has no endpoint for it.
+    (`rangesse/pcs/server.py`)
+    *Fixed in code:* `POST /admin/collect_garbage`.
+33. **[Resolved]** **The DO API says rid where §8 says handle.** `/do/insert` and `/do/insert_many` return fields named `rid` and
+    `rids`, `/do/delete` takes `rid`, and `DOClient` uses the same names. The values are handles in the §8 sense
+    (but see #29). (`rangesse/pcs/server.py`, `rangesse/clients/do_client.py`)
+    *Fixed in code:* the fields are `handle` and `handles`, in the API and in `DOClient`.
+34. **[Resolved]** **The directory is larger than §2 says.** §2 gives about 60 bytes per record. Measured on 5,000 records: about
+    97 bytes per record for the table, and about 202 with its two indexes (on `location`, and the unique index on
+    `rid`). The location is stored as 32 hex characters and the state as text. This matters for the storage
+    metrics of §12. (`rangesse/pcs/state.py`)
+    *Resolved by a spec change:* no code change.
+35. **[Resolved]** **Spec-internal: §12 test 8 still asks for the planted-index test.** §12 test 8 ends with "an index planted on
+    the CS that the manifest does not reference is deleted", which contradicts §7.6 and the decision on #27. The
+    test was removed as decided; §12 needs the matching edit.
+    *Resolved by a spec change:* no code change.
+36. **[Resolved]** **Order of steps in a build (§7.3 steps 2 and 3).** §7.3 draws and logs the index_id at step 2, before the
+    payload upload. The code draws it inside `build_index` after the payload upload (a label collision draws a new
+    one there), and logs it just before the index upload. §11 ("log every index_id before its upload starts") is
+    met, and recovery behaves the same: with the spec's order, a crash after the payload upload would leave a
+    logged index_id that was never uploaded, which recovery deletes harmlessly. (`rangesse/pcs/core.py`
+    `build_batch`)
+    *Resolved by a spec change:* no code change.
+37. **[Resolved]** **Crash during immediate_purge (§7.2 step 4).** For a record deleted while closing, §7.2 says a crash between
+    the commit and the purge leaves the payload until consolidation. The code queues that purge in the commit
+    transaction, so recovery completes it at the next start: earlier than the spec says. For a record that was
+    already indexed, the code purges directly, outside any queue; a crash after the tombstone commits but before
+    the purge leaves the payload until consolidation, a case §7.2 does not mention. (`rangesse/pcs/core.py`
+    `delete`, `build_batch`)
+    *Resolved by a spec change:* no code change.
+38. **[Resolved]** **Unused rekeyed payloads are purged (§7.5 steps 5 and 8, §10).** If a merge fails after rekeying and a record
+    is deleted before the retry, the record keeps its old rid, and the new-rid payload uploaded by the failed
+    attempt is never used. The code adds such rids to the purge set. §7.5 does not mention them, and §10 does not
+    list that the CS then sees uploaded payloads purged without ever being fetched, which shows that a merge was
+    retried. (`rangesse/pcs/core.py` `_merge`)
+    *Resolved by a spec change:* no code change.
+39. **[Resolved]** **Missing payloads outside immediate_purge (§10 payload fetch).** §10 says the CS can see a requested payload
+    missing only under `immediate_purge`. It can also happen when a query runs past `snapshot_timeout_s` and the
+    old indexes' purge runs before its fetch: the query then fails with `SnapshotExpired`, but the CS has already
+    seen the fetch with missing rids. (`rangesse/pcs/core.py` `query`, `collect_garbage`)
+    *Resolved by a spec change:* no code change.
+
+## Code against spec v0.1.1 (replaced before M7)
+
+40. **[Resolved]** **Is an interrupted closing-buffer purge retried (§7.2 step 4)?** §7.2 step 4 now says that a purge interrupted by
+    a crash "for a record in either buffer or already indexed, is not retried". For a record already indexed, that
+    matches the code: `delete` asks the CS directly, outside any queue. For a record deleted while in the closing
+    buffer, it does not: the code queues that purge inside the batch's commit transaction (#22), so recovery
+    completes it at the next start, as #37 reported. *Resolution for now:* no code change; the code is stricter than
+    the spec here. Should the spec say that the closing-buffer case is retried, or should the code stop queuing it?
+    (`rangesse/pcs/core.py` `build_batch`, `rangesse/pcs/state.py` `commit_batch`)
+    *Resolved by a spec change:* a purge queued in a batch commit is retried; one interrupted for an already-indexed
+    record is not. No code change.
+

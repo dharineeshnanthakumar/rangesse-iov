@@ -1,0 +1,139 @@
+"""All protocol parameters (SPEC Section 3, plus the ts bounds of Section 5).
+
+Values come from defaults, then an optional TOML file, then ``RANGESSE_<NAME>``
+environment variables (highest precedence).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any, Literal, cast, get_args
+
+I1Mode = Literal["local", "remote"]
+Route = Literal["all", "scoped"]
+FetchPolicy = Literal["all_l2", "live_only"]
+
+ENV_PREFIX = "RANGESSE_"
+
+
+class ConfigError(ValueError):
+    """Raised for an invalid or inconsistent configuration."""
+
+
+@dataclass(frozen=True)
+class Config:
+    # Section 3
+    m: int = 256  # domain size of the range attribute
+    h: int = 8  # TDAG1 height, M = 2^h >= m
+    delta_s: float = 60.0  # batch interval Delta, seconds
+    b_max: int = 2**20  # maximum tuples per batch
+    s: int = 4  # consolidation step
+    x: int = 2  # padding base
+    p: int = 1024  # fixed payload plaintext size P, bytes
+    l_lbl: int = 16  # dictionary label length, bytes
+    i1_mode: I1Mode = "local"
+    route: Route = "all"
+    fetch_policy: FetchPolicy = "all_l2"
+    immediate_purge: bool = False
+    rekey_payloads: bool = False
+    # Section 5: accepted event-time window [now - t_late, now + t_skew]
+    t_late_ms: int = 24 * 3600 * 1000
+    t_skew_ms: int = 5 * 60 * 1000
+    # SPEC-QUESTION: 7  a query snapshot holds back old-index deletion for at most this long
+    snapshot_timeout_s: float = 60.0
+    # Section 11: logging of tokens / plaintext only with this flag
+    debug: bool = False
+    # Section 11: a seed may replace the CSPRNG in test builds only
+    test_mode: bool = False
+    rng_seed: int | None = field(default=None)
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    @property
+    def big_m(self) -> int:
+        """M = 2^h, the TDAG1 domain."""
+        return 1 << self.h
+
+    @property
+    def max_data_len(self) -> int:
+        """Largest ``data`` field a record may carry (P - 32, Section 5)."""
+        return self.p - 32
+
+    def validate(self) -> None:
+        if self.h < 1 or self.h > 16:
+            raise ConfigError("h must be in [1, 16]")
+        if self.m < 1 or self.m > (1 << self.h):
+            raise ConfigError("m must satisfy 1 <= m <= 2^h")
+        # a is a uint16 and 0xFFFF marks an I1 dummy, so real values stay below it
+        if self.m > 0xFFFF:
+            raise ConfigError("m must be at most 65535")
+        if self.delta_s <= 0:
+            raise ConfigError("delta_s must be positive")
+        if self.b_max < 1:
+            raise ConfigError("b_max must be at least 1")
+        if self.s < 2:
+            raise ConfigError("s must be at least 2")
+        if self.x < 2:
+            raise ConfigError("x must be at least 2")
+        if self.p <= 32 or self.p > 0xFFFFFFFF:
+            raise ConfigError("p must be in (32, 2^32)")
+        if self.l_lbl < 12 or self.l_lbl > 32:
+            raise ConfigError("l_lbl must be in [12, 32] (nonce is its first 12 bytes)")
+        for name, typ in (("i1_mode", I1Mode), ("route", Route), ("fetch_policy", FetchPolicy)):
+            if getattr(self, name) not in get_args(typ):
+                raise ConfigError(f"{name} must be one of {get_args(typ)}")
+        if self.snapshot_timeout_s <= 0:
+            raise ConfigError("snapshot_timeout_s must be positive")
+        if self.t_late_ms < 0 or self.t_skew_ms < 0:
+            raise ConfigError("t_late_ms and t_skew_ms must be non-negative")
+        if self.rng_seed is not None and not self.test_mode:
+            raise ConfigError("rng_seed is refused unless test_mode is set")
+
+    def replace(self, **changes: Any) -> Config:
+        return dataclasses.replace(self, **changes)
+
+
+def _parse_env(name: str, raw: str, current: Any) -> Any:
+    if name == "rng_seed":
+        return None if raw.strip().lower() in ("", "none") else int(raw)
+    if isinstance(current, bool):
+        low = raw.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off"):
+            return False
+        raise ConfigError(f"{ENV_PREFIX}{name.upper()}: not a boolean: {raw!r}")
+    if isinstance(current, int):
+        return int(raw)
+    if isinstance(current, float):
+        return float(raw)
+    return raw
+
+
+def load(path: str | Path | None = None, env: Mapping[str, str] | None = None) -> Config:
+    """Build a Config from defaults, an optional TOML file and the environment."""
+    values: dict[str, Any] = {}
+    known = {f.name for f in fields(Config)}
+    if path is not None:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+        section = data.get("rangesse", data)
+        if not isinstance(section, dict):
+            raise ConfigError("[rangesse] must be a table")
+        for key, value in cast(dict[str, Any], section).items():
+            if key not in known:
+                raise ConfigError(f"unknown config key: {key}")
+            values[key] = value
+    environ = os.environ if env is None else env
+    defaults = Config()
+    for name in known:
+        raw = environ.get(ENV_PREFIX + name.upper())
+        if raw is not None:
+            values[name] = _parse_env(name, raw, values.get(name, getattr(defaults, name)))
+    return Config(**values)

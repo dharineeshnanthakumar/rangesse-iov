@@ -1,0 +1,201 @@
+Range-SSE demo: DO -> PCS -> cloud, DU -> PCS -> cloud
+Cloud database: demo/cloud.sqlite. Mode: local I1, route all, all_l2, consolidation step s = 2.
+
+==============================================================================
+Step 1: the DO sends records to the PCS
+==============================================================================
+20 records inserted. The PCS drew two independent random 128-bit ids for each:
+a handle, returned to the DO for deletes, and a storage rid, the only id the cloud sees.
+
+vid   ts (Unix ms)    UTC       speed  handle    storage rid
+V001  1795090694914   12:18:14     41  54da177d  2b03472f
+V002  1795092300147   12:45:00     75  2c1ee465  73a33669
+V003  1795093351783   13:02:31     91  fc70a821  f2046216
+V004  1795091389748   12:29:49     97  c126efb9  a14b789e
+V005  1795091471058   12:31:11     60  feac4238  e6ac1ea0
+V006  1795092502618   12:48:22    114  efab518b  f474a43f
+V007  1795092521576   12:48:41     67  9a011e6f  b2190e5c
+V008  1795091809190   12:36:49     23  1989470d  81e826e2
+V009  1795093136937   12:58:56     40  012b02c2  9adc7d88
+V010  1795091023399   12:23:43     81  73f269de  59c9803f
+V011  1795090775178   12:19:35    120  b66ffc6a  3ec897cb
+V012  1795090723002   12:18:43    128  cbffa1bb  f9162ec4
+V013  1795091305976   12:28:25    140  851a0320  1c4e0f9a
+V014  1795092431831   12:47:11     31  2b8667ac  d1253124
+V015  1795093624101   13:07:04      6  2c253617  d9f2423f
+V016  1795090171959   12:09:31     16  1ad97813  63ee96d0
+V017  1795090746293   12:19:06      0  035d7d7a  05d3ab32
+V018  1795092180819   12:43:00     50  95258a37  868188dd
+V019  1795092203059   12:43:23    104  c4495c1a  5974475b
+V020  1795091793987   12:36:33    136  bca86095  228135ae
+(first 8 hex characters of each)
+
+==============================================================================
+Step 2: the PCS builds the index
+==============================================================================
+Manifest entry (kept at the PCS):
+  index_id    cf47ea5fae420d253fd7dfc75c50e900
+  level, tier 0, cloud
+  n           20
+  M2          32
+  time range  [1795090171959, 1795093624101]  (12:09:31 to 13:07:04 UTC)
+
+Uploaded to the cloud:
+  I2 entries  201  (11859 bytes)
+  payloads    20  (21360 bytes)
+
+Local I1, the prefix-count array C (kept at the PCS, never uploaded).
+C[v] = number of tuples with speed < v. Rows are shown only where C changes;
+v = 141 is included so that a record at speed 140 would show.
+
+    v  C[v]  meaning
+    1     1  1 tuple(s) at speed 0
+    7     2  1 tuple(s) at speed 6
+   17     3  1 tuple(s) at speed 16
+   24     4  1 tuple(s) at speed 23
+   32     5  1 tuple(s) at speed 31
+   41     6  1 tuple(s) at speed 40
+   42     7  1 tuple(s) at speed 41
+   51     8  1 tuple(s) at speed 50
+   61     9  1 tuple(s) at speed 60
+   68    10  1 tuple(s) at speed 67
+   76    11  1 tuple(s) at speed 75
+   82    12  1 tuple(s) at speed 81
+   92    13  1 tuple(s) at speed 91
+   98    14  1 tuple(s) at speed 97
+  105    15  1 tuple(s) at speed 104
+  115    16  1 tuple(s) at speed 114
+  121    17  1 tuple(s) at speed 120
+  129    18  1 tuple(s) at speed 128
+  137    19  1 tuple(s) at speed 136
+  141    20  1 tuple(s) at speed 140
+
+==============================================================================
+Step 2b: what the cloud stores
+==============================================================================
+Opened demo/cloud.sqlite directly with sqlite3, without the PCS.
+
+Table payloads: 20 rows. First 5, in hex and truncated:
+  rid | ciphertext
+  05d3ab323efe52b98b0aa0a8... (16 B) | 83b4d10650988f6eb8496afd... (1052 B)
+  1c4e0f9aff98448925fb94e4... (16 B) | 4cd00232babbae433b1fa3e0... (1052 B)
+  228135ae8387eff1795a01d1... (16 B) | b79774a2a80d74da90da6e64... (1052 B)
+  2b03472f8feab0d290c6c9c0... (16 B) | 96bdfa1bb53b64757395602b... (1052 B)
+  3ec897cb570a6424a1c30edd... (16 B) | 71614741bdb8cd300f226409... (1052 B)
+
+Table dict_entries: 201 rows. First 5, in hex and truncated:
+  index_id | name | label | value
+  cf47ea5fae420d253fd7dfc7... (16 B) | I2 | 000be6d3c45d38b8c1b8291f... (16 B) | e236819ddd659cb22d4623ab... (43 B)
+  cf47ea5fae420d253fd7dfc7... (16 B) | I2 | 01a57aa23f0e256c6c15272d... (16 B) | 3b54e73094fa0e69f5b68a7a... (43 B)
+  cf47ea5fae420d253fd7dfc7... (16 B) | I2 | 035178b5d341bf8a8a7c9b91... (16 B) | fcad794ae3007d97e88ff132... (43 B)
+  cf47ea5fae420d253fd7dfc7... (16 B) | I2 | 036dd8a52f2a1ee8ea771926... (16 B) | ff165443164e191f833416d5... (43 B)
+  cf47ea5fae420d253fd7dfc7... (16 B) | I2 | 04c85d52aa0236da4b7106db... (16 B) | 10f335baf0f16b18cf674962... (43 B)
+
+Plaintext check over 36837 stored bytes, every column of every row:
+  vids, 8-byte field          0 occurrences
+  vids, ASCII such as 'V001'  0 occurrences
+  timestamps, 8-byte          0 occurrences
+  handles, 16 bytes           0 occurrences
+  the same in the raw DB files (185216 bytes)  0 occurrences
+  speeds, 2-byte              8 occurrences of 20 distinct values
+
+  The strict check 'no speed occurs as 2 bytes' is NOT met, and that is expected:
+  ciphertext is random, so any 2-byte value turns up about once per 65,536 bytes.
+  What separates chance from a real leak:
+    expected by chance for these 20 values    11.0 occurrences
+    200 random values that are not speeds  0.51 per value, against 0.40 per speed
+    at the exact offset of the speed field  0 of 221 entries (chance 0.07; stored in the clear it would be 221)
+    checker self-test on an unencrypted tuple  detected
+
+  RESULT: no plaintext vid, timestamp or handle is stored, and speed matches are at chance level.
+
+==============================================================================
+Step 3: the DU sends a query, speed in [60, 80]
+==============================================================================
+The DU holds no keys. The PCS does the rest, using local I1 (no cloud round for this):
+  position range from I1  [C[60], C[81] - 1] = [8, 10]
+  TDAG2 node chosen       (k=2, s=8), covering positions 8 to 11
+  token sent to the cloud 0d655b024f486f4d... (first 16 hex of 64)
+  matches the token the cloud logged: yes
+
+==============================================================================
+Step 4: results
+==============================================================================
+Decrypted live records returned to the DU:
+  vid   ts              speed
+  V005  1795091471058      60
+  V007  1795092521576      67
+  V002  1795092300147      75
+
+Plaintext filter over the original 20 records:
+  vid   ts              speed
+  V005  1795091471058      60
+  V007  1795092521576      67
+  V002  1795092300147      75
+
+The two sets match: YES
+Payloads fetched: 4. True results: 3.
+Extra payloads: 1. The node's list can hold false positives and
+dummies. They are fetched too, so the cloud cannot tell which ones matched, and the PCS
+filters them out after decrypting.
+
+==============================================================================
+Step 5: the cloud's view of the query
+==============================================================================
+Everything the cloud logged for this query, as written to demo/trace.jsonl:
+
+{"time":1795093727.997071,"call":"search","index_id":"cf47ea5fae420d253fd7dfc75c50e900","name":"I2","token":"0d655b024f486f4d07c18e87b8f0206c79bef271942931a3621369b3a230a26c","rids":null,"labels":null,"missing":null,"sizes":{"req_count":1,"req_bytes":32,"resp_count":4,"resp_bytes":172,"missing_count":0}}
+{"time":1795093727.9973662,"call":"get_payloads","index_id":null,"name":null,"token":null,"rids":["73a336696ae3be71c606dae19cfd221d","e6ac1ea093e3b22d005c02a3a6672086","b2190e5c2e2b0903e6f2fa9ccb39157b","59c9803f790e0f52aad4c21b5e744226"],"labels":null,"missing":[],"sizes":{"req_count":4,"req_bytes":64,"resp_count":4,"resp_bytes":4208,"missing_count":0}}
+
+2 calls. The cloud saw a token, list sizes and random rids: no speed, timestamp or vehicle id.
+
+==============================================================================
+Step 6: delete one matching record, then query again
+==============================================================================
+Deleted V002 by its handle 2c1ee465 (speed 75). Calls reaching the cloud: 0.
+Query [60, 80] now returns:
+  V005  1795091471058      60
+  V007  1795092521576      67
+V002 no longer appears: YES
+Its tombstone is in the PCS buffer for now. Its ciphertext stays on the cloud until
+consolidation (step 7).
+
+==============================================================================
+Step 7: a second batch, then consolidation
+==============================================================================
+The DO sent 10 more records (V021 to V030), speeds: 44, 0, 77, 126, 16, 64, 109, 140, 96, 28.
+The PCS built them into a second index with n = 11: the 10 records
+plus 1 tombstone (V002's, from step 6).
+
+Manifest before consolidation:
+  index_id                          level    n   M2  time range (UTC)
+  cf47ea5fae420d253fd7dfc75c50e900      0   20   32  12:09:31 to 13:07:04
+  ce407300a4be8d2f0e51f41eaa920faf      0   11   16  12:08:51 to 13:04:07
+
+Consolidation (s = 2): the two level-0 indexes are merged into one level-1 index.
+  INS and DEL pairs cancelled: 1. Records in the merged index: 29. New index_id, so a new key.
+  Cloud calls, in order: dump_dict, dump_dict, put_dict, delete_index, delete_index, delete_payloads.
+
+Manifest after consolidation:
+  index_id                          level    n   M2  time range (UTC)
+  646827bfa29e30e5addaf7deaf8b96ac      1   29   32  12:08:51 to 13:07:04
+
+V002's payload in demo/cloud.sqlite (storage rid 73a33669):
+  rows before consolidation  1
+  rows after consolidation   0
+  GONE
+Rows left in dict_entries for the two old indexes: 0.
+
+Query [60, 80] before and after consolidation:
+  vid   ts              speed
+  V005  1795091471058      60
+  V026  1795092659688      64
+  V007  1795092521576      67
+  V023  1795092295102      77
+Result unchanged by consolidation: YES
+Matches the plaintext filter of all live records: YES
+V002 absent: YES
+Payloads fetched: 7 before, 4 after; 4 results.
+Fewer after: one list from the merged index instead of one per index.
+
+Saved to demo/demo_output.txt.

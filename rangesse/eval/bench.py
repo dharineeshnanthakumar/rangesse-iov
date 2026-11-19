@@ -201,6 +201,27 @@ def cpu_model() -> str:
     return platform.processor() or "unknown"
 
 
+WORK_DIR: Path | None = None  # where runs keep their databases; set by main()
+
+
+def filesystem_type(path: Path) -> str:
+    """The filesystem holding path, from /proc/mounts (Linux); "unknown" elsewhere. On tmpfs,
+    SQLite's fsync costs nothing, which makes insert and build times optimistic."""
+    try:
+        target = path.resolve()
+        best, kind = "", "unknown"
+        for line in Path("/proc/mounts").read_text().splitlines():
+            fields = line.split()
+            mount = fields[1].replace("\\040", " ")
+            if (str(target) == mount or str(target).startswith(mount.rstrip("/") + "/")) and len(
+                mount
+            ) > len(best):
+                best, kind = mount, fields[2]
+        return kind
+    except OSError:
+        return "unknown"
+
+
 def environment() -> dict[str, Any]:
     import cryptography
 
@@ -216,6 +237,8 @@ def environment() -> dict[str, Any]:
         "numpy": np.__version__,
         "cryptography": cryptography.__version__,
         "sqlite": sqlite3.sqlite_version,
+        "work_dir": None if WORK_DIR is None else str(WORK_DIR),
+        "work_dir_filesystem": None if WORK_DIR is None else filesystem_type(WORK_DIR),
     }
 
 
@@ -298,6 +321,7 @@ def harness(
     tag = uuid.uuid4().hex[:8]
     keys = MasterKeys.generate()
     with ExitStack() as stack:
+        stack.callback(remove_run_files, folder, tag)  # registered first, so it runs last
         state = PCSState(folder / f"pcs-{tag}.sqlite")
         stack.callback(state.close)
         writer = TraceWriter(folder / f"trace-{tag}.jsonl")
@@ -361,9 +385,16 @@ def progress(message: str) -> None:
 # --- E1: storage ---------------------------------------------------------------------
 
 
+def remove_run_files(folder: Path, tag: str) -> None:
+    """Delete one run's databases (with their WAL and shared-memory files) and trace."""
+    for path in folder.glob(f"*-{tag}.*"):
+        path.unlink(missing_ok=True)
+
+
 def directory_bytes(folder: Path, n: int) -> tuple[float, float]:
     """PCS directory bytes per record for n indexed records: table only, and with indexes."""
-    state = PCSState(folder / f"dir-{uuid.uuid4().hex[:8]}.sqlite")
+    tag = uuid.uuid4().hex[:8]
+    state = PCSState(folder / f"dir-{tag}.sqlite")
     try:
         gen = np.random.default_rng(n)
         rids: list[bytes] = []
@@ -395,6 +426,7 @@ def directory_bytes(folder: Path, n: int) -> tuple[float, float]:
         return sizes.get("directory", 0) / n, sum(sizes.values()) / n
     finally:
         state.close()
+        remove_run_files(folder, tag)
 
 
 def e1(profile: Profile, seed: int, folder: Path) -> Experiment:
@@ -1008,7 +1040,7 @@ def write_summary(
         f"Profile `{profile.name}`, {profile.repeats} timed repeats after {profile.warmup} "
         f"warm-up per timed point; median and p95. Run time {round(seconds / 60, 1)} min.",
         f"Python {env['python']}, {env['cpu']} ({env['cpu_count']} logical CPUs), "
-        f"SQLite {env['sqlite']}. Git commit: {commit}.",
+        f"SQLite {env['sqlite']}, databases on {env['work_dir_filesystem']}. Git commit: {commit}.",
         "Each experiment's CSV and JSON metadata (configs, seeds, workloads) are alongside.",
         "",
         f"**Network.** {LOCALHOST_NOTE}",
@@ -1068,6 +1100,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", help="comma-separated experiment ids, e.g. E1,E3")
     parser.add_argument("--seed", type=int, default=2026, help="data and query seed")
     parser.add_argument("--estimate", action="store_true", help="print the planned work and exit")
+    parser.add_argument(
+        "--work-dir",
+        help="where runs keep their databases (default OUT/tmp). Use real storage, not tmpfs: "
+        "on tmpfs SQLite's fsync is free and insert and build times come out optimistic",
+    )
     args = parser.parse_args(argv)
     profile = PROFILES["quick" if args.quick else "full"]
     if args.estimate:
@@ -1079,9 +1116,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"unknown experiments: {unknown}")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    global WORK_DIR
+    WORK_DIR = Path(args.work_dir) if args.work_dir else out / "tmp"
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    progress(f"work dir {WORK_DIR} on {filesystem_type(WORK_DIR)}")
     began = time.time()
     done: list[Experiment] = []
-    with tempfile.TemporaryDirectory(prefix="rangesse-bench-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rangesse-bench-", dir=WORK_DIR) as tmp:
         for name in chosen:
             progress(f"{name} ({profile.name})")
             started = time.time()

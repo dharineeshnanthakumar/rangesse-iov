@@ -11,14 +11,22 @@ clients, data generator, evaluation harness and trace export). Attacks are a sep
 ## Evaluation
 
 ```bash
-.venv/bin/python -m rangesse.eval.bench --quick            # about 4 minutes, small n
+.venv/bin/python -m rangesse.eval.bench --quick            # about 3 minutes, small n
 .venv/bin/python -m rangesse.eval.bench --full --estimate   # the planned work of --full
 .venv/bin/python -m rangesse.eval.bench --full              # the real runs
 ```
 
-Options: `--out DIR` (default `results/`), `--only E1,E3`, `--seed N` (data and queries).
-Each experiment writes `DIR/<id>.csv` and `DIR/<id>.json` (git commit, every config, seeds,
-workloads, Python, CPU, backends); `DIR/SUMMARY.md` has one short table per experiment.
+Options: `--out DIR` (default `results/`), `--only E1,E3`, `--seed N` (data and queries),
+`--work-dir DIR` (databases; default `DIR/tmp`). Each experiment writes `DIR/<id>.csv` and
+`DIR/<id>.json` (git commit, every config, seeds, workloads, Python, CPU, backends, and the
+filesystem the databases were on); `DIR/SUMMARY.md` has one short table per experiment.
+`--summarize --out DIR` rebuilds `SUMMARY.md` from those files, adding `DIR/RUN_NOTES.md` if
+present.
+
+Keep the databases on real storage, not tmpfs: there SQLite's fsync is free and insert and build
+times come out optimistic. `--full` runs about 2.5 hours of active time; on a laptop, stop it
+from suspending: `systemd-inhibit --what=sleep:idle .venv/bin/python -m rangesse.eval.bench --full`.
+The committed full results ran with three suspends; see `results/RUN_NOTES.md`.
 
 | Id | Measures |
 | --- | --- |

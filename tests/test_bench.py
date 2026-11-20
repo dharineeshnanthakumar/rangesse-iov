@@ -95,3 +95,19 @@ def test_quick_profile_smoke(tmp_path: Path) -> None:
     assert {r["workload"] for r in e4} >= {"uniform", "realistic", "fixed_width_10"}
     live_only = [r for r in e4 if r["fetch_policy"] == "live_only" and r["overhead"]]
     assert all(float(r["overhead"]) == 1.0 for r in live_only)
+
+    # --summarize rebuilds the same SUMMARY.md from the files, and includes RUN_NOTES.md
+    original = (tmp_path / "SUMMARY.md").read_text()
+    (tmp_path / "SUMMARY.md").unlink()
+    assert bench.main(["--summarize", "--out", str(tmp_path)]) == 0
+    assert (tmp_path / "SUMMARY.md").read_text() == original
+    (tmp_path / "RUN_NOTES.md").write_text("The machine slept once.")
+    bench.main(["--summarize", "--out", str(tmp_path)])
+    assert "## Run notes\n\nThe machine slept once." in (tmp_path / "SUMMARY.md").read_text()
+
+
+def test_summarize_needs_results(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        bench.main(["--summarize", "--out", str(tmp_path)])
+    with pytest.raises(SystemExit):
+        bench.main(["--out", str(tmp_path)])  # no profile and no --summarize

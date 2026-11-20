@@ -3,7 +3,13 @@
 Run:  python -m rangesse.eval.bench --quick        (a few minutes, small n; the smoke test)
       python -m rangesse.eval.bench --full         (the real runs; see --estimate)
       python -m rangesse.eval.bench --full --estimate   (prints the planned work, runs nothing)
-Options: --out DIR (default results/), --only E1,E3, --seed N (data and query seed, default 2026)
+      python -m rangesse.eval.bench --summarize --out DIR   (rebuild DIR/SUMMARY.md from files)
+Options: --out DIR (default results/), --only E1,E3, --seed N (data and query seed, default 2026),
+--work-dir DIR (databases; default DIR/tmp, on real storage, not tmpfs).
+
+A long run must not be interrupted by suspend: timed samples use a monotonic clock that stops
+while the machine sleeps, but wall-clock durations do not, and a sample that straddles a
+suspend can be an outlier. On Linux: systemd-inhibit --what=sleep:idle python -m ...
 
 Each experiment writes DIR/<id>.csv and DIR/<id>.json (metadata: git commit, full configs,
 seeds, workloads, Python, CPU, backends, repeats). DIR/SUMMARY.md has one short table each.
@@ -158,6 +164,58 @@ PROFILES = {
         e5_rekey_batch=2**12,
         e5_rekey_batches=8,
     ),
+}
+
+
+SUMMARY_COLUMNS: dict[str, list[str]] = {
+    "E1_storage": [
+        "n",
+        "i2_bytes_per_tuple",
+        "index_to_payload_local",
+        "index_to_payload_remote",
+        "directory_bytes_per_record",
+        "directory_with_indexes_bytes_per_record",
+    ],
+    "E2_build": ["part", "n", "level", "median_ms", "p95_ms", "median_us_per_tuple"],
+    "E3_query": [
+        "sweep",
+        "backend",
+        "i1_mode",
+        "route",
+        "n",
+        "R",
+        "k",
+        "total_median_ms",
+        "total_p95_ms",
+        "crypto_median_ms",
+        "cs_median_ms",
+        "transfer_median_ms",
+        "searches_per_query",
+    ],
+    "E4_fetch": [
+        "skew",
+        "workload",
+        "fetch_policy",
+        "queries",
+        "true_results",
+        "fetched",
+        "overhead",
+        "median_overhead_per_query",
+    ],
+    "E5_tradeoffs": [
+        "part",
+        "delta_s",
+        "rekey_payloads",
+        "batches",
+        "active_indexes",
+        "mean_buffer_age_s",
+        "total_median_ms",
+        "total_p95_ms",
+        "merge_total_s",
+        "merge_us_per_record",
+        "bytes_down_per_record",
+        "bytes_up_per_record",
+    ],
 }
 
 
@@ -485,14 +543,7 @@ def e1(profile: Profile, seed: int, folder: Path) -> Experiment:
         f"for n in {list(profile.e1_built)}.",
         "Storage is deterministic, so E1 has no repeats.",
     ]
-    exp.summary_columns = [
-        "n",
-        "i2_bytes_per_tuple",
-        "index_to_payload_local",
-        "index_to_payload_remote",
-        "directory_bytes_per_record",
-        "directory_with_indexes_bytes_per_record",
-    ]
+    exp.summary_columns = SUMMARY_COLUMNS[exp.id]
     return exp
 
 
@@ -627,7 +678,7 @@ def e2(profile: Profile, seed: int, folder: Path) -> Experiment:
         "inserted, built and consolidated (s = 4), as the scheduler would.",
         "Backend: CS in-process on SQLite, PCS state in SQLite (synchronous = FULL).",
     ]
-    exp.summary_columns = ["part", "n", "level", "median_ms", "p95_ms", "median_us_per_tuple"]
+    exp.summary_columns = SUMMARY_COLUMNS[exp.id]
     return exp
 
 
@@ -778,26 +829,14 @@ def e3(profile: Profile, seed: int, folder: Path) -> Experiment:
         LOCALHOST_NOTE,
         "With k > 1 indexes the PCS queries them in parallel threads, so the parts are summed "
         "over threads and can add up to more than the total; 'other' can then be negative.",
+        "p95 is often several times the median: queries of the same width return very "
+        "different numbers of records, depending on where the range falls in the data.",
         "Each point: warm-up queries, then the workload repeated "
         f"{profile.repeats} times; median and p95 over all timed queries.",
         "The local vs remote I1 and route all vs scoped trade-offs of section 12 are the "
         "i1_mode and route columns here.",
     ]
-    exp.summary_columns = [
-        "sweep",
-        "backend",
-        "i1_mode",
-        "route",
-        "n",
-        "R",
-        "k",
-        "total_median_ms",
-        "total_p95_ms",
-        "crypto_median_ms",
-        "cs_median_ms",
-        "transfer_median_ms",
-        "searches_per_query",
-    ]
+    exp.summary_columns = SUMMARY_COLUMNS[exp.id]
     return exp
 
 
@@ -863,16 +902,7 @@ def e4(profile: Profile, seed: int, folder: Path) -> Experiment:
         "Counts are deterministic for a given dataset and workload, so E4 has no repeats.",
         "With live_only the PCS fetches only live matches, so overhead is 1 by construction.",
     ]
-    exp.summary_columns = [
-        "skew",
-        "workload",
-        "fetch_policy",
-        "queries",
-        "true_results",
-        "fetched",
-        "overhead",
-        "median_overhead_per_query",
-    ]
+    exp.summary_columns = SUMMARY_COLUMNS[exp.id]
     return exp
 
 
@@ -993,20 +1023,7 @@ def e5(profile: Profile, seed: int, folder: Path) -> Experiment:
         "merged with s = 2.",
         "Local vs remote I1 and route all vs scoped: see E3.",
     ]
-    exp.summary_columns = [
-        "part",
-        "delta_s",
-        "rekey_payloads",
-        "batches",
-        "active_indexes",
-        "mean_buffer_age_s",
-        "total_median_ms",
-        "total_p95_ms",
-        "merge_total_s",
-        "merge_us_per_record",
-        "bytes_down_per_record",
-        "bytes_up_per_record",
-    ]
+    exp.summary_columns = SUMMARY_COLUMNS[exp.id]
     return exp
 
 
@@ -1021,24 +1038,34 @@ EXPERIMENTS: dict[str, Callable[[Profile, int, Path], Experiment]] = {
 }
 
 
-def summary_table(exp: Experiment) -> list[str]:
-    columns = [c for c in exp.summary_columns if any(c in row for row in exp.rows)]
+def summary_table(rows: Sequence[dict[str, Any]], wanted: Sequence[str]) -> list[str]:
+    columns = [c for c in wanted if any(row.get(c, "") != "" for row in rows)]
     lines = ["| " + " | ".join(columns) + " |", "|" + " --- |" * len(columns)]
-    for row in exp.rows:
+    for row in rows:
         lines.append("| " + " | ".join(str(row.get(c, "")) for c in columns) + " |")
     return lines
 
 
-def write_summary(
-    out: Path, profile: Profile, experiments: Sequence[Experiment], seconds: float
-) -> None:
-    env = environment()
+def summarize(out: Path) -> Path:
+    """(Re)build OUT/SUMMARY.md from the CSV and JSON files in OUT, and OUT/RUN_NOTES.md if
+    present. Uses only what the run recorded, so it can be rerun at any time."""
+    found: list[tuple[dict[str, Any], list[dict[str, str]]]] = []
+    for exp_id in SUMMARY_COLUMNS:
+        csv_path, json_path = out / f"{exp_id}.csv", out / f"{exp_id}.json"
+        if csv_path.exists() and json_path.exists():
+            with open(csv_path, newline="", encoding="utf-8") as fh:
+                found.append((json.loads(json_path.read_text()), list(csv.DictReader(fh))))
+    if not found:
+        raise FileNotFoundError(f"no experiment results in {out}")
+    first = found[0][0]
+    env = first["environment"]
     commit = env["git_commit"] or f"none ({env['git_note']})"
+    minutes = round(sum(meta["duration_s"] for meta, _ in found) / 60, 1)
     lines = [
         "# Evaluation results",
         "",
-        f"Profile `{profile.name}`, {profile.repeats} timed repeats after {profile.warmup} "
-        f"warm-up per timed point; median and p95. Run time {round(seconds / 60, 1)} min.",
+        f"Profile `{first['profile']}`, {first['repeats']} timed repeats after {first['warmup']} "
+        f"warm-up per timed point; median and p95. Wall-clock run time {minutes} min.",
         f"Python {env['python']}, {env['cpu']} ({env['cpu_count']} logical CPUs), "
         f"SQLite {env['sqlite']}, databases on {env['work_dir_filesystem']}. Git commit: {commit}.",
         "Each experiment's CSV and JSON metadata (configs, seeds, workloads) are alongside.",
@@ -1046,11 +1073,16 @@ def write_summary(
         f"**Network.** {LOCALHOST_NOTE}",
         "",
     ]
-    for exp in experiments:
-        lines += [f"## {exp.id}: {exp.title}", ""]
-        lines += summary_table(exp)
-        lines += [""] + [f"- {note}" for note in exp.notes] + [""]
-    (out / "SUMMARY.md").write_text("\n".join(lines))
+    notes = out / "RUN_NOTES.md"
+    if notes.exists():
+        lines += ["## Run notes", "", notes.read_text().strip(), ""]
+    for meta, rows in found:
+        lines += [f"## {meta['experiment']}: {meta['title']}", ""]
+        lines += summary_table(rows, SUMMARY_COLUMNS[meta["experiment"]])
+        lines += [""] + [f"- {note}" for note in meta["notes"]] + [""]
+    path = out / "SUMMARY.md"
+    path.write_text("\n".join(lines))
+    return path
 
 
 def estimate(profile: Profile) -> str:
@@ -1093,7 +1125,7 @@ def estimate(profile: Profile) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="rangesse evaluation harness (spec section 12)")
-    which = parser.add_mutually_exclusive_group(required=True)
+    which = parser.add_mutually_exclusive_group()
     which.add_argument("--quick", action="store_true", help="small n, a few minutes")
     which.add_argument("--full", action="store_true", help="the real runs")
     parser.add_argument("--out", default="results", help="output folder (default results/)")
@@ -1105,7 +1137,18 @@ def main(argv: list[str] | None = None) -> int:
         help="where runs keep their databases (default OUT/tmp). Use real storage, not tmpfs: "
         "on tmpfs SQLite's fsync is free and insert and build times come out optimistic",
     )
+    parser.add_argument(
+        "--summarize",
+        action="store_true",
+        help="rebuild OUT/SUMMARY.md from the CSV and JSON files there (and OUT/RUN_NOTES.md), "
+        "then exit",
+    )
     args = parser.parse_args(argv)
+    if args.summarize:
+        print(summarize(Path(args.out)))
+        return 0
+    if not (args.quick or args.full):
+        parser.error("one of --quick, --full or --summarize is required")
     profile = PROFILES["quick" if args.quick else "full"]
     if args.estimate:
         print(estimate(profile))
@@ -1121,15 +1164,14 @@ def main(argv: list[str] | None = None) -> int:
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     progress(f"work dir {WORK_DIR} on {filesystem_type(WORK_DIR)}")
     began = time.time()
-    done: list[Experiment] = []
     with tempfile.TemporaryDirectory(prefix="rangesse-bench-", dir=WORK_DIR) as tmp:
         for name in chosen:
             progress(f"{name} ({profile.name})")
             started = time.time()
-            exp = EXPERIMENTS[name](profile, args.seed, Path(tmp))
-            write_experiment(out, exp, profile, started)
-            done.append(exp)
-    write_summary(out, profile, done, time.time() - began)
+            write_experiment(
+                out, EXPERIMENTS[name](profile, args.seed, Path(tmp)), profile, started
+            )
+    summarize(out)
     progress(f"done in {round((time.time() - began) / 60, 1)} min; results in {out}/")
     return 0
 

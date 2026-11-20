@@ -1,0 +1,146 @@
+{
+  "experiment": "E5_tradeoffs",
+  "title": "Delta vs freshness and query cost; rekeying cost",
+  "profile": "quick",
+  "repeats": 5,
+  "warmup": 1,
+  "started": "2026-11-19T22:24:00+0530",
+  "duration_s": 30.7,
+  "environment": {
+    "git_commit": "76b7a0502b8bb4d3549828fbacaad52a2b56a40c",
+    "git_note": null,
+    "python": "3.13.13",
+    "implementation": "CPython",
+    "platform": "Linux-6.19.14-108.fc42.x86_64-x86_64-with-glibc2.41",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-11320H @ 3.20GHz",
+    "cpu_count": 8,
+    "numpy": "2.3.5",
+    "cryptography": "44.0.0",
+    "sqlite": "3.47.2",
+    "work_dir": "results/quick/tmp",
+    "work_dir_filesystem": "btrfs"
+  },
+  "backends": [
+    "sqlite"
+  ],
+  "configs": [
+    {
+      "m": 256,
+      "h": 8,
+      "delta_s": 60.0,
+      "b_max": 1048576,
+      "s": 4,
+      "x": 2,
+      "p": 1024,
+      "l_lbl": 16,
+      "i1_mode": "local",
+      "route": "all",
+      "fetch_policy": "all_l2",
+      "immediate_purge": false,
+      "rekey_payloads": false,
+      "t_late_ms": 86400000,
+      "t_skew_ms": 300000,
+      "snapshot_timeout_s": 60.0,
+      "debug": false,
+      "test_mode": false,
+      "rng_seed": null
+    },
+    {
+      "m": 256,
+      "h": 8,
+      "delta_s": 60.0,
+      "b_max": 1048576,
+      "s": 2,
+      "x": 2,
+      "p": 1024,
+      "l_lbl": 16,
+      "i1_mode": "local",
+      "route": "all",
+      "fetch_policy": "all_l2",
+      "immediate_purge": false,
+      "rekey_payloads": false,
+      "t_late_ms": 86400000,
+      "t_skew_ms": 300000,
+      "snapshot_timeout_s": 60.0,
+      "debug": false,
+      "test_mode": false,
+      "rng_seed": null
+    },
+    {
+      "m": 256,
+      "h": 8,
+      "delta_s": 60.0,
+      "b_max": 1048576,
+      "s": 2,
+      "x": 2,
+      "p": 1024,
+      "l_lbl": 16,
+      "i1_mode": "local",
+      "route": "all",
+      "fetch_policy": "all_l2",
+      "immediate_purge": false,
+      "rekey_payloads": true,
+      "t_late_ms": 86400000,
+      "t_skew_ms": 300000,
+      "snapshot_timeout_s": 60.0,
+      "debug": false,
+      "test_mode": false,
+      "rng_seed": null
+    }
+  ],
+  "seeds": {
+    "data": {
+      "seed": 2026,
+      "n": 2400,
+      "generator": "mixture",
+      "skew": 0.0,
+      "m": 256,
+      "weights": [
+        0.45,
+        0.35,
+        0.2
+      ],
+      "effective_shares": [
+        0.45,
+        0.35,
+        0.2
+      ],
+      "limits": [
+        80,
+        100,
+        120
+      ],
+      "urban_mean": 40.0,
+      "urban_sd": 12.0,
+      "highway_below": 3.0,
+      "highway_sd": 7.0,
+      "congestion_sd": 6.0,
+      "start_ms": 1700000000000,
+      "span_ms": 1200000,
+      "vehicles": 500
+    },
+    "queries": 2027
+  },
+  "workloads": [
+    {
+      "name": "fixed_width_10",
+      "count": 10,
+      "distinct": 10,
+      "R": 10,
+      "m": 256,
+      "seed": 2027
+    }
+  ],
+  "columns": {
+    "mean_buffer_age_s": "time a record waits in the PCS buffer (plaintext, PCS only) before its batch is built and its ciphertext is on the CS. Records are searchable at once in any case (7.4 step 4)",
+    "active_indexes": "indexes in the manifest at the end of the run (s = 4 merges)",
+    "total_*_ms": "delta rows: query latency at the end of the run; rekey rows: time of the whole cascade of merges",
+    "bytes_down_per_record": "dictionaries and payloads downloaded during consolidation"
+  },
+  "notes": [
+    "Delta rows: records arrive at 2.0 per second for 1200 s of simulated time; every Delta the PCS builds a batch and consolidates (s = 4).",
+    "Rekey rows: 4 batches of 256 records, merged with s = 2.",
+    "Local vs remote I1 and route all vs scoped: see E3."
+  ],
+  "randomness": "keys, handles and storage rids from the OS CSPRNG (not seeded)"
+}

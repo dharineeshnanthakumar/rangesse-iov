@@ -1,0 +1,114 @@
+{
+  "experiment": "E2_build",
+  "title": "Build time, merge time per level, amortised ingest",
+  "profile": "quick",
+  "repeats": 5,
+  "warmup": 1,
+  "started": "2026-11-19T22:21:52+0530",
+  "duration_s": 46.2,
+  "environment": {
+    "git_commit": "76b7a0502b8bb4d3549828fbacaad52a2b56a40c",
+    "git_note": null,
+    "python": "3.13.13",
+    "implementation": "CPython",
+    "platform": "Linux-6.19.14-108.fc42.x86_64-x86_64-with-glibc2.41",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-11320H @ 3.20GHz",
+    "cpu_count": 8,
+    "numpy": "2.3.5",
+    "cryptography": "44.0.0",
+    "sqlite": "3.47.2",
+    "work_dir": "results/quick/tmp",
+    "work_dir_filesystem": "btrfs"
+  },
+  "backends": [
+    "sqlite"
+  ],
+  "configs": [
+    {
+      "m": 256,
+      "h": 8,
+      "delta_s": 60.0,
+      "b_max": 1048576,
+      "s": 4,
+      "x": 2,
+      "p": 1024,
+      "l_lbl": 16,
+      "i1_mode": "local",
+      "route": "all",
+      "fetch_policy": "all_l2",
+      "immediate_purge": false,
+      "rekey_payloads": false,
+      "t_late_ms": 86400000,
+      "t_skew_ms": 300000,
+      "snapshot_timeout_s": 60.0,
+      "debug": false,
+      "test_mode": false,
+      "rng_seed": null
+    },
+    {
+      "m": 256,
+      "h": 8,
+      "delta_s": 60.0,
+      "b_max": 1048576,
+      "s": 2,
+      "x": 2,
+      "p": 1024,
+      "l_lbl": 16,
+      "i1_mode": "local",
+      "route": "all",
+      "fetch_policy": "all_l2",
+      "immediate_purge": false,
+      "rekey_payloads": false,
+      "t_late_ms": 86400000,
+      "t_skew_ms": 300000,
+      "snapshot_timeout_s": 60.0,
+      "debug": false,
+      "test_mode": false,
+      "rng_seed": null
+    }
+  ],
+  "seeds": {
+    "data": {
+      "seed": 2026,
+      "n": 2048,
+      "generator": "mixture",
+      "skew": 0.0,
+      "m": 256,
+      "weights": [
+        0.45,
+        0.35,
+        0.2
+      ],
+      "effective_shares": [
+        0.45,
+        0.35,
+        0.2
+      ],
+      "limits": [
+        80,
+        100,
+        120
+      ],
+      "urban_mean": 40.0,
+      "urban_sd": 12.0,
+      "highway_below": 3.0,
+      "highway_sd": 7.0,
+      "congestion_sd": 6.0,
+      "start_ms": 1700000000000,
+      "span_ms": 3600000,
+      "vehicles": 500
+    }
+  },
+  "workloads": [],
+  "columns": {
+    "part": "build: one batch of n; merge: one merge at that level (s = 2); ingest_*: per record, over a stream of batches with s = 4",
+    "n": "tuples in the batch, in the merged index, or in the whole stream",
+    "median_us_per_tuple": "median time divided by n, microseconds"
+  },
+  "notes": [
+    "Merges: 8 batches of 256 records, s = 2, cascading to the top level.",
+    "Ingest: 8 batches of 256 records, each inserted, built and consolidated (s = 4), as the scheduler would.",
+    "Backend: CS in-process on SQLite, PCS state in SQLite (synchronous = FULL)."
+  ],
+  "randomness": "keys, handles and storage rids from the OS CSPRNG (not seeded)"
+}

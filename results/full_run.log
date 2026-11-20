@@ -1,0 +1,212 @@
+run started 2026-11-19 22:21:48 +0530, commit 76b7a05
+== quick profile, into results/quick
+work dir results/quick/tmp on btrfs
+E1 (quick)
+  E1 n=1024: 1121.1 I2 bytes per tuple
+  E1 n=2048: 1239.1 I2 bytes per tuple
+  E1 n=4096: 1357.0 I2 bytes per tuple
+  E1 n=8192: 1475.0 I2 bytes per tuple
+  E1 n=16384: 1593.0 I2 bytes per tuple
+  E1 n=32768: 1711.0 I2 bytes per tuple
+  E1 n=65536: 1829.0 I2 bytes per tuple
+  E1 n=131072: 1947.0 I2 bytes per tuple
+  E1 n=262144: 2065.0 I2 bytes per tuple
+  E1 n=524288: 2183.0 I2 bytes per tuple
+  E1 n=1048576: 2301.0 I2 bytes per tuple
+E2 (quick)
+    E2 build n=256: median 98.055 ms
+    E2 build n=512: median 173.469 ms
+    E2 build n=1024: median 382.691 ms
+    E2 build n=2048: median 862.455 ms
+    E2 merge level 0: median 166.479 ms
+    E2 merge level 1: median 365.731 ms
+    E2 merge level 2: median 882.369 ms
+    E2 ingest: 836.1 us per record
+E3 (quick)
+  E3 sqlite local n=1024 R=10: 4.67 ms
+  E3 sqlite local n=2048 R=1: 1.067 ms
+  E3 sqlite local n=2048 R=5: 5.159 ms
+  E3 sqlite local n=2048 R=10: 10.001 ms
+  E3 sqlite local n=2048 R=20: 19.595 ms
+  E3 sqlite local n=2048 R=50: 40.06 ms
+  E3 sqlite local k=1 all: 10.016 ms
+  E3 sqlite local k=1 scoped: 10.112 ms
+  E3 sqlite local k=2 all: 9.596 ms
+  E3 sqlite local k=2 scoped: 5.09 ms
+  E3 sqlite local k=4 all: 9.175 ms
+  E3 sqlite local k=4 scoped: 2.088 ms
+  E3 sqlite remote n=1024 R=10: 5.27 ms
+  E3 sqlite remote n=2048 R=1: 1.116 ms
+  E3 sqlite remote n=2048 R=5: 5.133 ms
+  E3 sqlite remote n=2048 R=10: 10.115 ms
+  E3 sqlite remote n=2048 R=20: 19.013 ms
+  E3 sqlite remote n=2048 R=50: 41.872 ms
+  E3 sqlite remote k=1 all: 10.053 ms
+  E3 sqlite remote k=1 scoped: 10.321 ms
+  E3 sqlite remote k=2 all: 10.937 ms
+  E3 sqlite remote k=2 scoped: 5.561 ms
+  E3 sqlite remote k=4 all: 15.597 ms
+  E3 sqlite remote k=4 scoped: 2.835 ms
+  E3 http local n=1024 R=10: 9.841 ms
+  E3 http local n=2048 R=1: 4.226 ms
+  E3 http local n=2048 R=5: 9.427 ms
+  E3 http local n=2048 R=10: 15.733 ms
+  E3 http local n=2048 R=20: 27.083 ms
+  E3 http local n=2048 R=50: 50.18 ms
+  E3 http local k=1 all: 15.859 ms
+  E3 http local k=1 scoped: 15.657 ms
+  E3 http local k=2 all: 18.495 ms
+  E3 http local k=2 scoped: 9.065 ms
+  E3 http local k=4 all: 31.665 ms
+  E3 http local k=4 scoped: 5.767 ms
+  E3 http remote n=1024 R=10: 11.203 ms
+  E3 http remote n=2048 R=1: 5.649 ms
+  E3 http remote n=2048 R=5: 10.192 ms
+  E3 http remote n=2048 R=10: 18.286 ms
+  E3 http remote n=2048 R=20: 29.65 ms
+  E3 http remote n=2048 R=50: 55.731 ms
+  E3 http remote k=1 all: 16.949 ms
+  E3 http remote k=1 scoped: 17.088 ms
+  E3 http remote k=2 all: 33.643 ms
+  E3 http remote k=2 scoped: 11.614 ms
+  E3 http remote k=4 all: 41.705 ms
+  E3 http remote k=4 scoped: 9.089 ms
+E4 (quick)
+  E4 skew=0.0 all_l2: done
+  E4 skew=0.0 live_only: done
+  E4 skew=0.5 all_l2: done
+  E4 skew=0.5 live_only: done
+  E4 skew=0.9 all_l2: done
+  E4 skew=0.9 live_only: done
+E5 (quick)
+  E5 Delta=10s: 6 indexes, 12.517 ms per query
+  E5 Delta=30s: 4 indexes, 14.053 ms per query
+  E5 Delta=60s: 2 indexes, 12.32 ms per query
+  E5 Delta=120s: 4 indexes, 14.444 ms per query
+  E5 Delta=300s: 1 indexes, 10.34 ms per query
+    E5 rekey=False: median 704.355 ms
+    E5 rekey=True: median 1070.008 ms
+done in 2.7 min; results in results/quick/
+== full profile, into results
+work dir results/tmp on btrfs
+E1 (full)
+  E1 n=1024: 1121.1 I2 bytes per tuple
+  E1 n=2048: 1239.1 I2 bytes per tuple
+  E1 n=4096: 1357.0 I2 bytes per tuple
+  E1 n=8192: 1475.0 I2 bytes per tuple
+  E1 n=16384: 1593.0 I2 bytes per tuple
+  E1 n=32768: 1711.0 I2 bytes per tuple
+  E1 n=65536: 1829.0 I2 bytes per tuple
+  E1 n=131072: 1947.0 I2 bytes per tuple
+  E1 n=262144: 2065.0 I2 bytes per tuple
+  E1 n=524288: 2183.0 I2 bytes per tuple
+  E1 n=1048576: 2301.0 I2 bytes per tuple
+E2 (full)
+    E2 build n=256: median 103.144 ms
+    E2 build n=512: median 178.718 ms
+    E2 build n=1024: median 393.142 ms
+    E2 build n=2048: median 870.208 ms
+    E2 build n=4096: median 2152.608 ms
+    E2 build n=8192: median 5092.138 ms
+    E2 build n=16384: median 11258.752 ms
+    E2 build n=32768: median 25840.099 ms
+    E2 build n=65536: median 56983.539 ms
+    E2 merge level 0: median 5136.849 ms
+    E2 merge level 1: median 11738.119 ms
+    E2 merge level 2: median 26794.165 ms
+    E2 merge level 3: median 60306.06 ms
+    E2 ingest: 2393.3 us per record
+E3 (full)
+  E3 sqlite local n=1024 R=10: 4.205 ms
+  E3 sqlite local n=4096 R=10: 22.613 ms
+  E3 sqlite local n=16384 R=10: 95.493 ms
+  E3 sqlite local n=65536 R=1: 35.039 ms
+  E3 sqlite local n=65536 R=5: 210.003 ms
+  E3 sqlite local n=65536 R=10: 350.723 ms
+  E3 sqlite local n=65536 R=20: 417.59 ms
+  E3 sqlite local n=65536 R=50: 817.453 ms
+  E3 sqlite local k=1 all: 66.362 ms
+  E3 sqlite local k=1 scoped: 66.987 ms
+  E3 sqlite local k=2 all: 57.394 ms
+  E3 sqlite local k=2 scoped: 33.6 ms
+  E3 sqlite local k=4 all: 58.673 ms
+  E3 sqlite local k=4 scoped: 16.766 ms
+  E3 sqlite local k=8 all: 67.713 ms
+  E3 sqlite local k=8 scoped: 10.692 ms
+  E3 sqlite local k=16 all: 61.125 ms
+  E3 sqlite local k=16 scoped: 4.782 ms
+  E3 sqlite remote n=1024 R=10: 3.362 ms
+  E3 sqlite remote n=4096 R=10: 17.089 ms
+  E3 sqlite remote n=16384 R=10: 67.958 ms
+  E3 sqlite remote n=65536 R=1: 25.439 ms
+  E3 sqlite remote n=65536 R=5: 142.885 ms
+  E3 sqlite remote n=65536 R=10: 290.233 ms
+  E3 sqlite remote n=65536 R=20: 418.181 ms
+  E3 sqlite remote n=65536 R=50: 818.15 ms
+  E3 sqlite remote k=1 all: 66.133 ms
+  E3 sqlite remote k=1 scoped: 66.387 ms
+  E3 sqlite remote k=2 all: 58.521 ms
+  E3 sqlite remote k=2 scoped: 37.942 ms
+  E3 sqlite remote k=4 all: 61.773 ms
+  E3 sqlite remote k=4 scoped: 17.51 ms
+  E3 sqlite remote k=8 all: 66.474 ms
+  E3 sqlite remote k=8 scoped: 11.31 ms
+  E3 sqlite remote k=16 all: 65.581 ms
+  E3 sqlite remote k=16 scoped: 5.085 ms
+  E3 http local n=1024 R=10: 6.808 ms
+  E3 http local n=4096 R=10: 24.067 ms
+  E3 http local n=16384 R=10: 82.512 ms
+  E3 http local n=65536 R=1: 32.61 ms
+  E3 http local n=65536 R=5: 169.738 ms
+  E3 http local n=65536 R=10: 349.844 ms
+  E3 http local n=65536 R=20: 500.204 ms
+  E3 http local n=65536 R=50: 967.577 ms
+  E3 http local k=1 all: 84.033 ms
+  E3 http local k=1 scoped: 82.056 ms
+  E3 http local k=2 all: 83.713 ms
+  E3 http local k=2 scoped: 42.811 ms
+  E3 http local k=4 all: 87.221 ms
+  E3 http local k=4 scoped: 25.804 ms
+  E3 http local k=8 all: 93.384 ms
+  E3 http local k=8 scoped: 16.001 ms
+  E3 http local k=16 all: 115.642 ms
+  E3 http local k=16 scoped: 11.997 ms
+  E3 http remote n=1024 R=10: 14.335 ms
+  E3 http remote n=4096 R=10: 33.4 ms
+  E3 http remote n=16384 R=10: 98.264 ms
+  E3 http remote n=65536 R=1: 34.476 ms
+  E3 http remote n=65536 R=5: 174.719 ms
+  E3 http remote n=65536 R=10: 368.88 ms
+  E3 http remote n=65536 R=20: 520.881 ms
+  E3 http remote n=65536 R=50: 1072.063 ms
+  E3 http remote k=1 all: 92.943 ms
+  E3 http remote k=1 scoped: 97.206 ms
+  E3 http remote k=2 all: 92.798 ms
+  E3 http remote k=2 scoped: 51.315 ms
+  E3 http remote k=4 all: 95.913 ms
+  E3 http remote k=4 scoped: 30.011 ms
+  E3 http remote k=8 all: 116.574 ms
+  E3 http remote k=8 scoped: 20.303 ms
+  E3 http remote k=16 all: 136.66 ms
+  E3 http remote k=16 scoped: 12.265 ms
+E4 (full)
+  E4 skew=0.0 all_l2: done
+  E4 skew=0.0 live_only: done
+  E4 skew=0.25 all_l2: done
+  E4 skew=0.25 live_only: done
+  E4 skew=0.5 all_l2: done
+  E4 skew=0.5 live_only: done
+  E4 skew=0.75 all_l2: done
+  E4 skew=0.75 live_only: done
+  E4 skew=0.9 all_l2: done
+  E4 skew=0.9 live_only: done
+E5 (full)
+  E5 Delta=10s: 6 indexes, 316.043 ms per query
+  E5 Delta=30s: 6 indexes, 385.038 ms per query
+  E5 Delta=60s: 6 indexes, 366.999 ms per query
+  E5 Delta=120s: 6 indexes, 352.487 ms per query
+  E5 Delta=300s: 3 indexes, 341.079 ms per query
+    E5 rekey=False: median 74499.85 ms
+    E5 rekey=True: median 102906.06 ms
+done in 646.1 min; results in results/
+full run finished 2026-11-20 09:10:40 +0530 with exit status 0

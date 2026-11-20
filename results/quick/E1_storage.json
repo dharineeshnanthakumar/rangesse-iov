@@ -1,0 +1,95 @@
+{
+  "experiment": "E1_storage",
+  "title": "Storage per tuple vs n",
+  "profile": "quick",
+  "repeats": 5,
+  "warmup": 1,
+  "started": "2026-11-19T22:21:48+0530",
+  "duration_s": 3.2,
+  "environment": {
+    "git_commit": "76b7a0502b8bb4d3549828fbacaad52a2b56a40c",
+    "git_note": null,
+    "python": "3.13.13",
+    "implementation": "CPython",
+    "platform": "Linux-6.19.14-108.fc42.x86_64-x86_64-with-glibc2.41",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-11320H @ 3.20GHz",
+    "cpu_count": 8,
+    "numpy": "2.3.5",
+    "cryptography": "44.0.0",
+    "sqlite": "3.47.2",
+    "work_dir": "results/quick/tmp",
+    "work_dir_filesystem": "btrfs"
+  },
+  "backends": [
+    "none (counted) and in-process builds; PCS directory in SQLite"
+  ],
+  "configs": [
+    {
+      "m": 256,
+      "h": 8,
+      "delta_s": 60.0,
+      "b_max": 1048576,
+      "s": 4,
+      "x": 2,
+      "p": 1024,
+      "l_lbl": 16,
+      "i1_mode": "local",
+      "route": "all",
+      "fetch_policy": "all_l2",
+      "immediate_purge": false,
+      "rekey_payloads": false,
+      "t_late_ms": 86400000,
+      "t_skew_ms": 300000,
+      "snapshot_timeout_s": 60.0,
+      "debug": false,
+      "test_mode": false,
+      "rng_seed": null
+    }
+  ],
+  "seeds": {
+    "data": {
+      "seed": 2026,
+      "n": 1048576,
+      "generator": "mixture",
+      "skew": 0.0,
+      "m": 256,
+      "weights": [
+        0.45,
+        0.35,
+        0.2
+      ],
+      "effective_shares": [
+        0.45,
+        0.35,
+        0.2
+      ],
+      "limits": [
+        80,
+        100,
+        120
+      ],
+      "urban_mean": 40.0,
+      "urban_sd": 12.0,
+      "highway_below": 3.0,
+      "highway_sd": 7.0,
+      "congestion_sd": 6.0,
+      "start_ms": 1700000000000,
+      "span_ms": 3600000,
+      "vehicles": 500
+    }
+  },
+  "workloads": [],
+  "columns": {
+    "i2_entries": "stored I2 entries (59 bytes each) for one batch index of n tuples",
+    "i1_entries_remote": "stored I1 entries (50 bytes each) in remote mode, for this data",
+    "index_to_payload_local": "I2 bytes / payload bytes on the CS",
+    "verified_by_build": "the count was checked against a real build at this n",
+    "directory_bytes_per_record": "PCS directory table, SQLite pages, per indexed record",
+    "directory_with_indexes_bytes_per_record": "the same, with the directory's indexes"
+  },
+  "notes": [
+    "Entry counts are exact: entries have a fixed size and their number depends only on n and x (I2) or on the distinct values (I1). Counts were checked against real builds for n in [1024, 2048, 4096].",
+    "Storage is deterministic, so E1 has no repeats."
+  ],
+  "randomness": "keys, handles and storage rids from the OS CSPRNG (not seeded)"
+}

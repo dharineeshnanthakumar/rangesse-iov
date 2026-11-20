@@ -1,0 +1,279 @@
+{
+  "experiment": "E4_fetch",
+  "title": "Payloads fetched / true results",
+  "profile": "quick",
+  "repeats": 5,
+  "warmup": 1,
+  "started": "2026-11-19T22:23:33+0530",
+  "duration_s": 27.7,
+  "environment": {
+    "git_commit": "76b7a0502b8bb4d3549828fbacaad52a2b56a40c",
+    "git_note": null,
+    "python": "3.13.13",
+    "implementation": "CPython",
+    "platform": "Linux-6.19.14-108.fc42.x86_64-x86_64-with-glibc2.41",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-11320H @ 3.20GHz",
+    "cpu_count": 8,
+    "numpy": "2.3.5",
+    "cryptography": "44.0.0",
+    "sqlite": "3.47.2",
+    "work_dir": "results/quick/tmp",
+    "work_dir_filesystem": "btrfs"
+  },
+  "backends": [
+    "memory"
+  ],
+  "configs": [
+    {
+      "m": 256,
+      "h": 8,
+      "delta_s": 60.0,
+      "b_max": 1048576,
+      "s": 4,
+      "x": 2,
+      "p": 1024,
+      "l_lbl": 16,
+      "i1_mode": "local",
+      "route": "all",
+      "fetch_policy": "all_l2",
+      "immediate_purge": false,
+      "rekey_payloads": false,
+      "t_late_ms": 86400000,
+      "t_skew_ms": 300000,
+      "snapshot_timeout_s": 60.0,
+      "debug": false,
+      "test_mode": false,
+      "rng_seed": null
+    },
+    {
+      "m": 256,
+      "h": 8,
+      "delta_s": 60.0,
+      "b_max": 1048576,
+      "s": 4,
+      "x": 2,
+      "p": 1024,
+      "l_lbl": 16,
+      "i1_mode": "local",
+      "route": "all",
+      "fetch_policy": "live_only",
+      "immediate_purge": false,
+      "rekey_payloads": false,
+      "t_late_ms": 86400000,
+      "t_skew_ms": 300000,
+      "snapshot_timeout_s": 60.0,
+      "debug": false,
+      "test_mode": false,
+      "rng_seed": null
+    }
+  ],
+  "seeds": {
+    "queries": 2027,
+    "data": [
+      {
+        "seed": 2026,
+        "n": 4096,
+        "generator": "mixture",
+        "skew": 0.0,
+        "m": 256,
+        "weights": [
+          0.45,
+          0.35,
+          0.2
+        ],
+        "effective_shares": [
+          0.45,
+          0.35,
+          0.2
+        ],
+        "limits": [
+          80,
+          100,
+          120
+        ],
+        "urban_mean": 40.0,
+        "urban_sd": 12.0,
+        "highway_below": 3.0,
+        "highway_sd": 7.0,
+        "congestion_sd": 6.0,
+        "start_ms": 1700000000000,
+        "span_ms": 3600000,
+        "vehicles": 500
+      },
+      {
+        "seed": 2026,
+        "n": 4096,
+        "generator": "mixture",
+        "skew": 0.5,
+        "m": 256,
+        "weights": [
+          0.45,
+          0.35,
+          0.2
+        ],
+        "effective_shares": [
+          0.6417,
+          0.3019,
+          0.0563
+        ],
+        "limits": [
+          80,
+          100,
+          120
+        ],
+        "urban_mean": 40.0,
+        "urban_sd": 12.0,
+        "highway_below": 3.0,
+        "highway_sd": 7.0,
+        "congestion_sd": 6.0,
+        "start_ms": 1700000000000,
+        "span_ms": 3600000,
+        "vehicles": 500
+      },
+      {
+        "seed": 2026,
+        "n": 4096,
+        "generator": "mixture",
+        "skew": 0.9,
+        "m": 256,
+        "weights": [
+          0.45,
+          0.35,
+          0.2
+        ],
+        "effective_shares": [
+          0.747,
+          0.2351,
+          0.0179
+        ],
+        "limits": [
+          80,
+          100,
+          120
+        ],
+        "urban_mean": 40.0,
+        "urban_sd": 12.0,
+        "highway_below": 3.0,
+        "highway_sd": 7.0,
+        "congestion_sd": 6.0,
+        "start_ms": 1700000000000,
+        "span_ms": 3600000,
+        "vehicles": 500
+      }
+    ]
+  },
+  "workloads": [
+    {
+      "name": "fixed_width_1",
+      "count": 25,
+      "distinct": 24,
+      "R": 1,
+      "m": 256,
+      "seed": 2027
+    },
+    {
+      "name": "fixed_width_5",
+      "count": 25,
+      "distinct": 24,
+      "R": 5,
+      "m": 256,
+      "seed": 2027
+    },
+    {
+      "name": "fixed_width_10",
+      "count": 25,
+      "distinct": 25,
+      "R": 10,
+      "m": 256,
+      "seed": 2027
+    },
+    {
+      "name": "fixed_width_20",
+      "count": 25,
+      "distinct": 25,
+      "R": 20,
+      "m": 256,
+      "seed": 2027
+    },
+    {
+      "name": "fixed_width_50",
+      "count": 25,
+      "distinct": 23,
+      "R": 50,
+      "m": 256,
+      "seed": 2027
+    },
+    {
+      "name": "uniform",
+      "count": 25,
+      "distinct": 25,
+      "m": 256,
+      "seed": 2027
+    },
+    {
+      "name": "realistic",
+      "count": 25,
+      "distinct": 7,
+      "m": 256,
+      "thresholds": [
+        100,
+        110,
+        120
+      ],
+      "limits": [
+        30,
+        50,
+        80,
+        100,
+        120
+      ],
+      "band": 5,
+      "menu": [
+        [
+          100,
+          255
+        ],
+        [
+          110,
+          255
+        ],
+        [
+          120,
+          255
+        ],
+        [
+          25,
+          35
+        ],
+        [
+          45,
+          55
+        ],
+        [
+          75,
+          85
+        ],
+        [
+          95,
+          105
+        ],
+        [
+          115,
+          125
+        ]
+      ],
+      "seed": 2027
+    }
+  ],
+  "columns": {
+    "overhead": "payloads fetched / true results, over the whole workload",
+    "median_overhead_per_query": "per-query ratio, over queries with at least one result",
+    "fetched": "rids requested in get_payloads (false positives and dummies included)"
+  },
+  "notes": [
+    "One index of n = 4096 records per skew; local I1, route all.",
+    "Counts are deterministic for a given dataset and workload, so E4 has no repeats.",
+    "With live_only the PCS fetches only live matches, so overhead is 1 by construction."
+  ],
+  "randomness": "keys, handles and storage rids from the OS CSPRNG (not seeded)"
+}

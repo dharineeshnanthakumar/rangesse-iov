@@ -27,16 +27,20 @@ from pydantic import BaseModel
 
 from rangesse import config
 from rangesse.crypto import (
+    HpkePrivateKey,
     IntegrityError,
     MasterKeys,
     hash_token,
     new_token,
+    seal_hpke_key,
     seal_master_keys,
     token_matches,
+    unseal_hpke_key,
     unseal_master_keys,
 )
 from rangesse.index import IndexMeta
 from rangesse.pcs.core import PCS, MergeResult, Record, SnapshotExpired
+from rangesse.pcs.registry import Registry
 from rangesse.pcs.scheduler import Scheduler
 from rangesse.pcs.state import ROLE_DO, ROLE_DU, AlreadyDeleted, PCSState, UnknownRecord
 from rangesse.serving import (
@@ -78,6 +82,23 @@ class QueryIn(BaseModel):
 class UserIn(BaseModel):
     name: str
     role: Literal["do", "du"]
+
+
+class VehicleIn(BaseModel):
+    vid: str  # base64, 8 bytes
+    public_key: str  # base64, raw Ed25519 public key, 32 bytes
+
+
+class VidIn(BaseModel):
+    vid: str  # base64, 8 bytes
+
+
+class RsuIn(BaseModel):
+    rsu_id: int
+    lat: float
+    lon: float
+    coverage_m: float
+    region_id: int
 
 
 def _record(body: RecordIn) -> Record:
@@ -230,6 +251,39 @@ def create_admin_app(
             raise HTTPException(status_code=404, detail="no such user")
         return {"ok": True}
 
+    registry = Registry(state)
+
+    @app.post("/admin/vehicles")
+    def register_vehicle(body: VehicleIn) -> dict[str, Any]:
+        """P2 §10 register_vehicle."""
+        try:
+            entry = registry.register_vehicle(b64d(body.vid), b64d(body.public_key))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=409, detail="vehicle exists") from exc
+        return {"vid": body.vid, "status": entry.status.value}
+
+    @app.post("/admin/vehicles/revoke")
+    def revoke_vehicle(body: VidIn) -> dict[str, bool]:
+        """P2 §10 revoke_vehicle."""
+        if not registry.revoke_vehicle(b64d(body.vid)):
+            raise HTTPException(status_code=404, detail="no such vehicle")
+        return {"ok": True}
+
+    @app.post("/admin/rsus")
+    def register_rsu(body: RsuIn) -> dict[str, Any]:
+        """P2 §10 register_rsu. The RSU's bearer token is shown once and never stored."""
+        try:
+            token = registry.register_rsu(
+                body.rsu_id, body.lat, body.lon, body.coverage_m, body.region_id
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=409, detail="rsu exists") from exc
+        return {"rsu_id": body.rsu_id, "token": token}
+
     @app.post("/admin/force_batch")
     def force_batch() -> dict[str, Any]:
         return {"index": _meta_out(pcs.build_batch())}
@@ -267,11 +321,31 @@ def load_or_create_keys(path: Path, passphrase: bytes) -> MasterKeys:
     return keys
 
 
+def load_or_create_hpke_key(path: Path, passphrase: bytes) -> HpkePrivateKey:
+    """Unseal the PCS's HPKE private key, or generate and seal it on first start (P2 §4).
+
+    The public key, which vehicles receive out of band, is written next to it as
+    ``<path>.pub`` (32 raw bytes, hex).
+    """
+    if path.exists():
+        key = unseal_hpke_key(path.read_bytes(), passphrase)
+    else:
+        key = HpkePrivateKey.generate()
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(seal_hpke_key(key, passphrase))
+    path.with_name(path.name + ".pub").write_text(key.public_bytes().hex() + "\n")
+    return key
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="rangesse PCS (trusted private cloud)")
     parser.add_argument("--config", help="TOML file; RANGESSE_* variables override it")
     parser.add_argument("--state", required=True, help="SQLite file for the PCS state")
     parser.add_argument("--keys", required=True, help="sealed master-key file (created if absent)")
+    parser.add_argument(
+        "--hpke-key", help="sealed HPKE private-key file (created if absent; Phase 2 ingest)"
+    )
     parser.add_argument("--cs-url", required=True)
     parser.add_argument("--cs-token-file", required=True)
     parser.add_argument("--cs-ca-file", help="CA bundle to verify the CS's TLS certificate")
@@ -292,6 +366,8 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(f"{PASSPHRASE_ENV} must be set")
     cfg = config.load(args.config)
     keys = load_or_create_keys(Path(args.keys), passphrase.encode("utf-8"))
+    if args.hpke_key:  # used by Phase 2 ingest (P2-M3)
+        load_or_create_hpke_key(Path(args.hpke_key), passphrase.encode("utf-8"))
     state = PCSState(args.state)
     admin_token_hash = hash_token(Path(args.admin_token_file).read_text().strip())
     store = HttpStorage(

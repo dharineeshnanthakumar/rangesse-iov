@@ -1,7 +1,10 @@
-"""All cryptography of the scheme (SPEC Sections 3, 4 and 6.3).
+"""All cryptography of the scheme (SPEC Sections 3, 4 and 6.3; P2 §4).
 
 This is the only module that imports ``cryptography``. Primitives:
-PRF = HMAC-SHA256, KDF = HKDF-SHA256, AEAD = AES-256-GCM.
+PRF = HMAC-SHA256, KDF = HKDF-SHA256, AEAD = AES-256-GCM, and for Phase 2
+HPKE (RFC 9180, base mode, DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 / AES-256-GCM),
+Ed25519 and SHA-256. HPKE is the library's own implementation; nothing here
+re-implements the KEM or the key schedule (P2 §12).
 """
 
 from __future__ import annotations
@@ -13,11 +16,22 @@ from collections.abc import MutableSequence
 from dataclasses import dataclass
 from typing import NamedTuple, TypeVar
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives import hashes, hmac
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.hazmat.primitives import hashes, hmac, hpke
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
 
 from rangesse.config import Config
 from rangesse.encoding import INDEX_ID_LEN, RID_LEN, Node, encode_node, uint32
@@ -120,6 +134,112 @@ def aead_decrypt(key: bytes, nonce: bytes, ct_tag: bytes, ad: bytes) -> bytes:
         return AESGCM(key).decrypt(nonce, ct_tag, ad)
     except InvalidTag as exc:
         raise IntegrityError("AEAD authentication failed") from exc
+
+
+def sha256(data: bytes) -> bytes:
+    digest = hashes.Hash(hashes.SHA256())
+    digest.update(data)
+    return digest.finalize()
+
+
+# --- HPKE (P2 §4) -------------------------------------------------------------
+
+HPKE_ENC_LEN = 32  # DHKEM(X25519) encapsulated key
+HPKE_PUBLIC_KEY_LEN = 32
+HPKE_PRIVATE_KEY_LEN = 32
+_HPKE_SUITE = hpke.Suite(hpke.KEM.X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
+
+
+class HpkeOpenError(Exception):
+    """An HPKE ciphertext could not be opened: wrong key, wrong info, or altered bytes."""
+
+
+class HpkePrivateKey:
+    """The PCS's HPKE private key (X25519). Never printed, never sent anywhere."""
+
+    def __init__(self, raw: bytes) -> None:
+        if len(raw) != HPKE_PRIVATE_KEY_LEN:
+            raise ValueError("HPKE private key must be 32 bytes")
+        self._key = X25519PrivateKey.from_private_bytes(raw)
+
+    def __repr__(self) -> str:
+        return "HpkePrivateKey(<redacted>)"
+
+    @classmethod
+    def generate(cls, rng: Rng = SYSTEM_RNG) -> HpkePrivateKey:
+        return cls(rng.randbytes(HPKE_PRIVATE_KEY_LEN))
+
+    def raw(self) -> bytes:
+        return self._key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+
+    def public_bytes(self) -> bytes:
+        return _raw_public(self._key.public_key())
+
+
+def _raw_public(key: X25519PublicKey | Ed25519PublicKey) -> bytes:
+    return key.public_bytes(Encoding.Raw, PublicFormat.Raw)
+
+
+def hpke_seal(public_key: bytes, plaintext: bytes, info: bytes) -> bytes:
+    """Single-shot base-mode HPKE with empty AAD: enc (32) || ciphertext || tag (16).
+
+    The ephemeral key comes from the library's CSPRNG; a seeded Rng cannot reach it.
+    """
+    if len(public_key) != HPKE_PUBLIC_KEY_LEN:
+        raise ValueError("HPKE public key must be 32 bytes")
+    return _HPKE_SUITE.encrypt(plaintext, X25519PublicKey.from_public_bytes(public_key), info)
+
+
+def hpke_open(private_key: HpkePrivateKey, sealed: bytes, info: bytes) -> bytes:
+    try:
+        return _HPKE_SUITE.decrypt(sealed, private_key._key, info)
+    except Exception as exc:  # the binding raises different types for short input and bad tags
+        raise HpkeOpenError("HPKE open failed") from exc
+
+
+# --- Ed25519 (P2 §4) ----------------------------------------------------------
+
+ED25519_PUBLIC_KEY_LEN = 32
+ED25519_SIGNATURE_LEN = 64
+
+
+class SigningKey:
+    """A vehicle's Ed25519 signing key."""
+
+    def __init__(self, raw: bytes) -> None:
+        if len(raw) != 32:
+            raise ValueError("Ed25519 private key must be 32 bytes")
+        self._key = Ed25519PrivateKey.from_private_bytes(raw)
+
+    def __repr__(self) -> str:
+        return "SigningKey(<redacted>)"
+
+    @classmethod
+    def generate(cls, rng: Rng = SYSTEM_RNG) -> SigningKey:
+        return cls(rng.randbytes(32))
+
+    def public_bytes(self) -> bytes:
+        return _raw_public(self._key.public_key())
+
+    def sign(self, message: bytes) -> bytes:
+        return self._key.sign(message)
+
+
+def check_ed25519_public_key(public_key: bytes) -> None:
+    """Raises ValueError unless this is a 32-byte encoding the library accepts."""
+    if len(public_key) != ED25519_PUBLIC_KEY_LEN:
+        raise ValueError("Ed25519 public key must be 32 bytes")
+    Ed25519PublicKey.from_public_bytes(public_key)
+
+
+def ed25519_verify(public_key: bytes, signature: bytes, message: bytes) -> bool:
+    if len(public_key) != ED25519_PUBLIC_KEY_LEN or len(signature) != ED25519_SIGNATURE_LEN:
+        return False
+    try:
+        Ed25519PublicKey.from_public_bytes(public_key).verify(signature, message)
+    except (InvalidSignature, ValueError):
+        return False
+    return True
 
 
 # --- Key hierarchy (Section 4) ------------------------------------------------
@@ -247,6 +367,33 @@ def unseal_master_keys(blob: bytes, passphrase: bytes) -> MasterKeys:
     if len(pt) != 2 * KEY_LEN:
         raise IntegrityError("sealed master-key file has wrong length")
     return MasterKeys(pt[:KEY_LEN], pt[KEY_LEN:])
+
+
+# --- PCS HPKE private key at rest (P2 §4, SPEC-QUESTION 54) -------------------
+# Same file format as the master keys, under its own magic, which is also the AD.
+
+_HPKE_SEAL_MAGIC = b"RSHK1"
+
+
+def seal_hpke_key(key: HpkePrivateKey, passphrase: bytes, rng: Rng = SYSTEM_RNG) -> bytes:
+    """magic || salt (16) || nonce (12) || AES-GCM(scrypt(passphrase), raw private key)."""
+    salt = rng.randbytes(_SEAL_SALT_LEN)
+    nonce = rng.randbytes(NONCE_LEN)
+    ct = aead_encrypt(_passphrase_key(passphrase, salt), nonce, key.raw(), _HPKE_SEAL_MAGIC)
+    return _HPKE_SEAL_MAGIC + salt + nonce + ct
+
+
+def unseal_hpke_key(blob: bytes, passphrase: bytes) -> HpkePrivateKey:
+    head = len(_HPKE_SEAL_MAGIC)
+    if blob[:head] != _HPKE_SEAL_MAGIC:
+        raise IntegrityError("not a sealed HPKE key file")
+    salt = blob[head : head + _SEAL_SALT_LEN]
+    nonce = blob[head + _SEAL_SALT_LEN : head + _SEAL_SALT_LEN + NONCE_LEN]
+    ct = blob[head + _SEAL_SALT_LEN + NONCE_LEN :]
+    pt = aead_decrypt(_passphrase_key(passphrase, salt), nonce, ct, _HPKE_SEAL_MAGIC)
+    if len(pt) != HPKE_PRIVATE_KEY_LEN:
+        raise IntegrityError("sealed HPKE key file has wrong length")
+    return HpkePrivateKey(pt)
 
 
 # --- Bearer tokens (SPEC-QUESTION 14) -----------------------------------------

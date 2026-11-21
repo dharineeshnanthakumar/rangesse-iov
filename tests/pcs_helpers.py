@@ -66,7 +66,9 @@ class HookStorage(MemoryStorage):
 
 
 def config(**kw: object) -> Config:
-    return Config(**{"m": 16, "h": 4, "s": 2, **kw})  # type: ignore[arg-type]
+    # Phase 1 tests run on the Phase 1 path with no anonymity thresholds (SPEC-QUESTION 48)
+    base = {"m": 16, "h": 4, "s": 2, "direct_ingest": True, "n_min": 1, "k_min": 1}
+    return Config(**{**base, **kw})  # type: ignore[arg-type]
 
 
 def make_pcs(

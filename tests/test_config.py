@@ -58,3 +58,44 @@ def test_env_seed_needs_test_mode() -> None:
         load(env={"RANGESSE_RNG_SEED": "1"})
     c = load(env={"RANGESSE_RNG_SEED": "1", "RANGESSE_TEST_MODE": "1"})
     assert c.rng_seed == 1
+
+
+def test_phase2_defaults_match_p2_section_3() -> None:
+    c = Config()
+    assert (c.flush_interval_s, c.n_flush, c.flush_timeout_s) == (10.0, 256, 30.0)
+    assert (c.n_min, c.k_min, c.resend_after_s) == (256, 10, 30.0)
+    assert c.fresh_window_s is None and c.fresh_window == 40.0  # L = T + A
+    assert (c.gap_timeout_s, c.r_max_m, c.fetch_timeout_s) == (600.0, 2000.0, 2.0)
+    assert c.ack_retention_s == 600.0 and not c.direct_ingest and c.build_workers == 1
+    assert Config(flush_interval_s=5, resend_after_s=7).fresh_window == 12
+    assert Config(fresh_window_s=3).fresh_window == 3
+
+
+def test_phase2_env() -> None:
+    c = load(env={"RANGESSE_FRESH_WINDOW_S": "12.5", "RANGESSE_DIRECT_INGEST": "on"})
+    assert c.fresh_window_s == 12.5 and c.direct_ingest
+    assert load(env={"RANGESSE_FRESH_WINDOW_S": "none"}).fresh_window_s is None
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"k_min": 11, "n_min": 10},  # SPEC-QUESTION 54
+        {"b_max": 100, "n_min": 101},
+        {"n_min": 0},
+        {"k_min": 0},
+        {"n_flush": 0},
+        {"build_workers": 0},
+        {"flush_interval_s": 0},
+        {"flush_timeout_s": -1},
+        {"resend_after_s": 0},
+        {"gap_timeout_s": 0},
+        {"r_max_m": 0},
+        {"fetch_timeout_s": 0},
+        {"ack_retention_s": 0},
+        {"fresh_window_s": -1},
+    ],
+)
+def test_phase2_validation(kw: dict[str, object]) -> None:
+    with pytest.raises(ConfigError):
+        Config(**kw)  # type: ignore[arg-type]

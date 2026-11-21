@@ -27,7 +27,9 @@ POLICIES: list[FetchPolicy] = ["all_l2", "live_only"]
 
 
 def config(**kw: object) -> Config:
-    return Config(**{"m": 16, "h": 4, **kw})  # type: ignore[arg-type]
+    # Phase 1 path with no anonymity thresholds (SPEC-QUESTION 48)
+    base = {"m": 16, "h": 4, "direct_ingest": True, "n_min": 1, "k_min": 1}
+    return Config(**{**base, **kw})  # type: ignore[arg-type]
 
 
 def make_pcs(store: object | None = None, path: str | Path = ":memory:", **kw: object) -> PCS:

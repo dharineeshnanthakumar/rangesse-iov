@@ -85,6 +85,20 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL,
     token_hash TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS vehicles (
+    vid BLOB PRIMARY KEY,
+    public_key BLOB NOT NULL,
+    status TEXT NOT NULL,
+    registered_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS rsus (
+    rsu_id INTEGER PRIMARY KEY,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    coverage_m REAL NOT NULL,
+    region_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS gc_queue (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -209,6 +223,19 @@ class PCSState:
                 self._conn.execute("ROLLBACK")
                 raise
             self._conn.execute("COMMIT")
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One atomic write transaction, for the Phase 2 modules (registry, ingest) that
+        keep their own tables in this database."""
+        with self._tx() as db:
+            yield db
+
+    @contextmanager
+    def reader(self) -> Iterator[sqlite3.Connection]:
+        """The connection under the state lock, for reads."""
+        with self._lock:
+            yield self._conn
 
     def _bump_epoch(self, db: sqlite3.Connection) -> int:
         """A new manifest version, inside the caller's transaction."""

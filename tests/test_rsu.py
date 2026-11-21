@@ -346,7 +346,8 @@ def stub_pcs_app(world: World, rsu_token: str, seen: list[FlushIn]) -> FastAPI:
             wire = base64.b64decode(b64)
             try:
                 o = envelope.open_envelope(wire, world.pcs_key, world.registry.active_key)
-            except (OpenFailed, AuthFailed):
+            except (OpenFailed, AuthFailed):  # refused: a dummy ack (SPEC-QUESTION 57)
+                acks.append(base64.b64encode(envelope.dummy_ack(envelope.digest(wire))).decode())
                 continue
             plain = AckPlain(AckStatus.ACCEPTED, o.body.vid, o.body.seq, crypto.Rng().rid())
             acks.append(base64.b64encode(envelope.seal_ack(o.body.k_ack, o.digest, plain)).decode())
@@ -613,3 +614,91 @@ def test_refused_fetch_is_traced(rig: Rig) -> None:
         ("unauthorized", None, []),
         ("unauthorized", None, []),
     ]
+
+
+# --- SPEC-QUESTION 57: refusals look like acks ------------------------------------------
+
+
+def _flush_view(tmp_path: Path, forged: int) -> tuple[list[dict[str, Any]], list[bytes], int]:
+    """One flush of 12 envelopes, ``forged`` of them from an unregistered vehicle, through
+    the stub PCS of the HTTP test. Returns the RSU's trace with the per-run random values
+    masked, the acks the RSU stored, and its counts."""
+    world = World(tmp_path, Config(flush_interval_s=10, n_flush=1000, test_mode=True))
+    token = crypto.new_token()
+    clock = Clock()
+    state = RsuState(tmp_path / "rsu.sqlite")
+    trace = RsuTrace(None, clock=clock)
+    good, bad = world.vehicle(1), world.vehicle(2, register=False)
+    with serving(stub_pcs_app(world, token, [])) as pcs_url:
+        link = HttpPcsLink(pcs_url, token)
+        node = RsuNode(4, world.cfg, state, link, trace, clock)
+        digests = []
+        for i in range(12):
+            v = bad if i < forged else good
+            digests.append(node.submit(v.seal_copy(v.record(1000 + i, i, b"x"), 4).wire))
+        clock.t += 10
+        node.tick()
+        link.close()
+    acks = [node.get_ack(dg) for dg in digests]
+    counts = state.counts()["acks"]
+    state.close()
+    world.close()
+    masked = [
+        {k: (len(v) if k == "digests" else v) for k, v in r.items() if k != "flush_id"}
+        for r in trace.records
+        if r["event"] != "ack_request"
+    ]
+    assert all(a is not None for a in acks)
+    return masked, [a for a in acks if a is not None], counts
+
+
+def test_real_and_dummy_acks_are_indistinguishable_to_the_rsu(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    view_all_good, acks_good, n_good = _flush_view(tmp_path / "a", forged=0)
+    view_some_bad, acks_mixed, n_mixed = _flush_view(tmp_path / "b", forged=5)
+    # Same trace (counts, sizes, events), same number of stored acks, all of size 93
+    assert view_all_good == view_some_bad
+    assert n_good == n_mixed == 12
+    assert {len(a) for a in acks_good + acks_mixed} == {ACK_LEN}
+    flush_acked = [r for r in view_some_bad if r["event"] == "flush_acked"]
+    assert [(r["count"], r["acks"], r["digests"]) for r in flush_acked] == [(12, 12, 12)]
+
+
+def test_dummy_ack_tails_look_like_real_ones() -> None:
+    """All the RSU holds is the 61-byte tail; for real acks it is nonce || AES-GCM output
+    under a key the RSU lacks. Both kinds have uniform-looking bytes (chi-square over 400
+    tails each; the bound has a false-alarm probability below 1e-8)."""
+    dg = crypto.sha256(b"e")
+    real = [
+        envelope.seal_ack(crypto.Rng().randbytes(32), dg, AckPlain(AckStatus.ACCEPTED, b"v" * 8,
+                                                                     1, bytes(16)))[32:]
+        for _ in range(400)
+    ]  # fmt: skip
+    dummy = [envelope.dummy_ack(dg)[32:] for _ in range(400)]
+    for tails in (real, dummy):
+        assert {len(t) for t in tails} == {61} and len(set(tails)) == 400
+        data = b"".join(tails)
+        expected = len(data) / 256
+        chi2 = sum((data.count(bytes([b])) - expected) ** 2 / expected for b in range(256))
+        assert chi2 < 400
+
+
+def test_dummy_ack_counts_as_no_ack_at_the_vehicle(tmp_path: Path) -> None:
+    world = World(tmp_path, Config(test_mode=True))
+    v = world.vehicle(1)
+    p = v.record(1, 1, b"")
+    c = v.seal_copy(p, 1)
+
+    class Radio:
+        def submit(self, rsu_id: int, wire: bytes) -> bytes:
+            return envelope.digest(wire)
+
+        def get_ack(self, rsu_id: int, digest: bytes) -> bytes | None:
+            return envelope.dummy_ack(digest)
+
+    assert v.poll_acks(Radio(), [1]) == []
+    assert not p.done and v.unacked() == [p] and c.rsu_id == 1
+    with pytest.raises(envelope.AckError):
+        v.accept_ack(p, c, envelope.dummy_ack(c.digest))
+    world.close()

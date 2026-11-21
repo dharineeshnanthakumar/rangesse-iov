@@ -272,7 +272,7 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     when that is longer (the soft cap of #47). A region builds only if that chunk qualifies. This is the Phase 1 rule
     whenever the thresholds are met, and the #47 rule otherwise. The flood property tests of #47 hold either way.
     (`rangesse/pcs/batching.py`)
-57. **Open.** **What an RSU sees that P2 §11 does not list.** Under the standing rule, everything an RSU receives or sends
+57. **[Resolved]** **What an RSU sees that P2 §11 does not list.** Under the standing rule, everything an RSU receives or sends
     is in its trace. Three things it necessarily sees go beyond §11's rows:
     - **Which envelopes were acked.** Acks name their envelope's digest (§5.2) and the RSU stores them by digest
       (§6 rule 3), so it learns *which* envelopes the PCS refused (OPEN_FAILED, AUTH_FAILED, RSU_MISMATCH: forged,
@@ -282,6 +282,16 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     - **Identical resubmissions.** A submission with a digest it already holds is the same copy sent again (same
       k_ack), so the RSU sees a vehicle retransmitting. §11 lists arrivals and sessions, not repeats.
 
-    *Reading for now:* all three are traced (`flush_acked.digests` lists the acks received, `flush_failed`, and
-    `submit.status = duplicate`); no behaviour changes. Should §11 list them? (`rangesse/rsu/node.py`,
-    `rangesse/rsu/trace.py`)
+    *Resolution:*
+    - Refusals are hidden. Every envelope in a flush that gets no real ack (OPEN_FAILED, AUTH_FAILED, RSU_MISMATCH)
+      gets a dummy ack: its digest followed by 61 random bytes. So every envelope gets exactly one 93-byte ack, and
+      the RSU cannot check anything that would tell a dummy from a real ack. On the vehicle, an ack that fails to
+      decrypt counts as no ack.
+    - New setting `max_resends` (default 3): the number of resends after the first copy. Once the last allowed
+      copy has gone unacked for A, the vehicle stops and reports the envelope as undelivered. Its seq stays used,
+      so the PCS sees the gap.
+    - Failed flushes and identical resubmissions stay traced (`flush_failed`, `submit.status = duplicate`); §11
+      will list them.
+
+    (`rangesse/envelope.py` `dummy_ack`, `rangesse/vehicle/client.py`, `rangesse/config.py`; the PCS sends
+    dummy acks from P2-M3, `rangesse/pcs/ingest.py`)

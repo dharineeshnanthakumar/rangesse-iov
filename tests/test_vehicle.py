@@ -181,3 +181,45 @@ def test_rejected_record_has_no_handle(world: World) -> None:
     rejected = AckPlain(AckStatus.REJECTED, v.vid, 1, bytes(16))
     v.accept_ack(p, c, envelope.seal_ack(c.k_ack, c.digest, rejected))
     assert p.done and v.handle_of(1) is None
+
+
+def test_max_resends_then_undelivered(tmp_path: Path) -> None:
+    w = World(tmp_path, Config(resend_after_s=30.0, max_resends=2))
+    clock = Clock()
+    v = make(w, clock)
+    radio = FakeRadio()
+    p = v.record(1, 1, b"")
+    q = v.record(2, 2, b"")
+    v.send(p, 1, radio)
+    v.send(q, 1, radio)
+    for t, rsu in ((30, 2), (60, 3)):  # two resends allowed
+        clock.t = t
+        assert [c.rsu_id for c in v.resend_due(radio, [rsu])] == [rsu, rsu]
+    # q is acked in time; p never is
+    cq = q.copies[-1]
+    plain = AckPlain(AckStatus.ACCEPTED, v.vid, 2, bytes(16))
+    v.accept_ack(q, cq, envelope.seal_ack(cq.k_ack, cq.digest, plain))
+    clock.t = 89.9
+    assert v.due_for_resend() == [] and v.undelivered == {}
+    clock.t = 90
+    assert v.resend_due(radio, [4]) == []
+    assert v.undelivered == {1: p} and v.unacked() == [] and len(p.copies) == 3
+    sent = len(radio.sent)
+    clock.t = 1000
+    assert v.resend_due(radio, [5]) == [] and len(radio.sent) == sent
+    assert v.poll_acks(radio, [1, 2, 3]) == []  # an undelivered envelope is not polled
+    # The seq stays used: the next record chains on it, so the PCS sees the gap
+    r = v.record(3, 3, b"")
+    assert r.seq == 3 and r.prev_hash == q.record_hash
+    w.close()
+
+
+def test_max_resends_zero(tmp_path: Path) -> None:
+    w = World(tmp_path, Config(resend_after_s=30.0, max_resends=0))
+    clock = Clock()
+    v = make(w, clock)
+    p = v.record(1, 1, b"")
+    v.send(p, 1, FakeRadio())
+    clock.t = 30
+    assert v.due_for_resend() == [] and v.undelivered == {1: p}
+    w.close()

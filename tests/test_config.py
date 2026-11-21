@@ -67,6 +67,7 @@ def test_phase2_defaults_match_p2_section_3() -> None:
     assert c.fresh_window_s is None and c.fresh_window == 40.0  # L = T + A
     assert (c.gap_timeout_s, c.r_max_m, c.fetch_timeout_s) == (600.0, 2000.0, 2.0)
     assert c.ack_retention_s == 600.0 and not c.direct_ingest and c.build_workers == 1
+    assert c.max_resends == 3
     assert Config(flush_interval_s=5, resend_after_s=7).fresh_window == 12
     assert Config(fresh_window_s=3).fresh_window == 3
 
@@ -93,6 +94,7 @@ def test_phase2_env() -> None:
         {"r_max_m": 0},
         {"fetch_timeout_s": 0},
         {"ack_retention_s": 0},
+        {"max_resends": -1},
         {"fresh_window_s": -1},
     ],
 )

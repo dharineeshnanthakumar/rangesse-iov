@@ -307,6 +307,17 @@ def seal_ack(k_ack: bytes, env_digest: bytes, ack: AckPlain, rng: Rng = SYSTEM_R
     return env_digest + nonce + crypto.aead_encrypt(k_ack, nonce, ack.encode(), env_digest)
 
 
+def dummy_ack(env_digest: bytes, rng: Rng = SYSTEM_RNG) -> bytes:
+    """The answer for an envelope that gets no real ack (OPEN_FAILED, AUTH_FAILED,
+    RSU_MISMATCH): its digest followed by 61 random bytes. It has the size and digest prefix
+    of a real ack, and its tail is as random-looking as nonce || ciphertext || tag, so the
+    RSU cannot tell refusals apart (SPEC-QUESTION 57). It fails to open for the vehicle,
+    which treats it as no ack."""
+    if len(env_digest) != DIGEST_LEN:
+        raise ValueError("digest must be 32 bytes")
+    return env_digest + rng.randbytes(ACK_WIRE_LEN - DIGEST_LEN)
+
+
 def open_ack(k_ack: bytes, env_digest: bytes, wire: bytes) -> AckPlain:
     """Only the holder of k_ack can read an ack, and only for the digest it expects."""
     if len(wire) != ACK_WIRE_LEN:

@@ -54,6 +54,8 @@ class Config:
     n_min: int = 256  # fewest tuples in any index
     k_min: int = 10  # fewest distinct vehicles in any index
     resend_after_s: float = 30.0  # A: a vehicle resends through another RSU after this long
+    # SPEC-QUESTION: 57  resends after the first copy; then the record is reported undelivered
+    max_resends: int = 3
     fresh_window_s: float | None = None  # L: None means T + A
     gap_timeout_s: float = 600.0  # G: a sequence gap open longer than this raises an alarm
     r_max_m: float = 2000.0  # largest query radius, metres
@@ -134,6 +136,8 @@ class Config:
                 raise ConfigError(f"{name} must be positive")
         if self.fresh_window_s is not None and self.fresh_window_s < 0:
             raise ConfigError("fresh_window_s must be non-negative")
+        if self.max_resends < 0:
+            raise ConfigError("max_resends must be non-negative")
         if self.n_flush < 1 or self.n_min < 1 or self.k_min < 1 or self.build_workers < 1:
             raise ConfigError("n_flush, n_min, k_min and build_workers must be at least 1")
         # SPEC-QUESTION: 54

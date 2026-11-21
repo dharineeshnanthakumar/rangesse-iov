@@ -5,6 +5,11 @@ one as prev_hash. A copy is one sealing of an envelope for one RSU, with a fresh
 resend seals the same content again (same type, seq, ts, speed, data and prev_hash) with a
 new rsu_id and a new k_ack, so the chain is unchanged.
 
+An ack that does not open under the copy's k_ack (a dummy ack for a refused envelope, or
+an altered one) counts as no ack. After max_resends resends with no ack, the vehicle stops
+and reports the envelope as undelivered (SPEC-QUESTION 57); its seq stays used, so the PCS
+sees a gap.
+
 The radio link is a ``Transport``; the vehicle only reaches RSUs in coverage, which the
 caller passes in. Vehicle state is in memory.
 """
@@ -99,8 +104,9 @@ class Vehicle:
         self._clock = clock
         self._next_seq = 1
         self._last_hash = ZERO_HASH
-        self._pending: dict[int, Pending] = {}  # seq -> envelope, until acked
+        self._pending: dict[int, Pending] = {}  # seq -> envelope, until acked or given up
         self.results: dict[int, AckPlain] = {}  # seq -> ack, once one arrived
+        self.undelivered: dict[int, Pending] = {}  # seq -> envelope given up on
 
     @property
     def next_seq(self) -> int:
@@ -211,9 +217,21 @@ class Vehicle:
     def unacked(self) -> list[Pending]:
         return sorted(self._pending.values(), key=lambda p: p.seq)
 
+    def _give_up(self, t: float) -> None:
+        """Envelopes whose last allowed copy has gone unacked for A become undelivered."""
+        for pending in self.unacked():
+            if (
+                len(pending.copies) > self._cfg.max_resends
+                and t - pending.copies[-1].sent_at >= self._cfg.resend_after_s
+            ):
+                del self._pending[pending.seq]
+                self.undelivered[pending.seq] = pending
+
     def due_for_resend(self, now: float | None = None) -> list[Pending]:
-        """Envelopes with no ack within A of their latest copy (and those never sent)."""
+        """Envelopes with no ack within A of their latest copy (and those never sent), that
+        have resends left. Gives up on the others first."""
         t = self._clock() if now is None else now
+        self._give_up(t)
         due = []
         for pending in self.unacked():
             if not pending.copies or t - pending.copies[-1].sent_at >= self._cfg.resend_after_s:

@@ -91,7 +91,7 @@ All integers are big-endian, and every message on the vehicle–RSU–PCS path h
 
 **Wire envelope** (W\_env = 1,232 bytes) = HPKE enc (32) ‖ HPKE ciphertext (1,200). Its digest d = SHA-256(wire envelope) names it in flushes and acks.
 
-**Resending:** a vehicle that gets no ack within A seals the same record again, with the same type, seq, ts, speed, data and prev\_hash, but a new rsu\_id and a new k\_ack, and sends it to another RSU. An ack it cannot decrypt counts as no ack. After max\_resends attempts (default 3) it stops and reports the record as undelivered.
+**Resending:** a vehicle that gets no ack within A seals the same record again, with the same type, seq, ts, speed, data and prev\_hash, but a new rsu\_id and a new k\_ack, and sends it to another RSU. An ack it cannot decrypt counts as no ack. After max\_resends resends (default 3, so at most 4 copies in total) it stops and reports the record as undelivered.
 
 ### 5.2 Ack
 

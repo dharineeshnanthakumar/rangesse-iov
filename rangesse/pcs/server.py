@@ -39,7 +39,8 @@ from rangesse.crypto import (
     unseal_master_keys,
 )
 from rangesse.index import IndexMeta
-from rangesse.pcs.core import PCS, MergeResult, Record, SnapshotExpired
+from rangesse.pcs.core import PCS, DirectIngestDisabled, MergeResult, Record, SnapshotExpired
+from rangesse.pcs.ingest import FlushRejected, Ingest
 from rangesse.pcs.registry import Registry
 from rangesse.pcs.scheduler import Scheduler
 from rangesse.pcs.state import ROLE_DO, ROLE_DU, AlreadyDeleted, PCSState, UnknownRecord
@@ -91,6 +92,19 @@ class VehicleIn(BaseModel):
 
 class VidIn(BaseModel):
     vid: str  # base64, 8 bytes
+
+
+class ResetIn(BaseModel):
+    vid: str  # base64, 8 bytes
+    next_seq: int
+
+
+class FlushIn(BaseModel):
+    """RSU to PCS flush (P2 §10); the format rangesse.rsu.server.HttpPcsLink sends."""
+
+    rsu_id: int
+    flush_id: str  # base64, 16 bytes
+    envelopes: list[str]  # base64, W_env bytes each
 
 
 class RsuIn(BaseModel):
@@ -154,6 +168,11 @@ def _install_error_handlers(app: FastAPI) -> None:
     async def integrity(_: Request, __: Exception) -> JSONResponse:
         return _error(502, "integrity")
 
+    async def direct_off(_: Request, __: Exception) -> JSONResponse:
+        return _error(403, "direct_ingest is off")
+
+    app.add_exception_handler(DirectIngestDisabled, direct_off)
+
     async def expired(_: Request, __: Exception) -> JSONResponse:
         return _error(503, "snapshot expired, retry")
 
@@ -168,7 +187,7 @@ def _install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(httpx.HTTPError, cloud)
 
 
-def create_app(pcs: PCS, state: PCSState) -> FastAPI:
+def create_app(pcs: PCS, state: PCSState, ingest: Ingest | None = None) -> FastAPI:
     """The DO and DU endpoints."""
     app = FastAPI(title="rangesse PCS")
     _install_error_handlers(app)
@@ -214,11 +233,35 @@ def create_app(pcs: PCS, state: PCSState) -> FastAPI:
         records = pcs.query(body.lo, body.hi, body.t1, body.t2)
         return {"records": [_record_out(r) for r in records]}
 
+    registry = Registry(state)
+
+    @app.post("/rsu/flush")
+    def flush(
+        body: FlushIn, authorization: Annotated[str | None, Header()] = None
+    ) -> dict[str, list[str]]:
+        """P2 §7.1. The RSU's bearer token fixes the forwarding rsu_id (step 1)."""
+        if ingest is None:
+            raise HTTPException(status_code=503, detail="ingest is not configured")
+        scheme, _, token = (authorization or "").partition(" ")
+        rsu = registry.rsu_for_token(token) if scheme.lower() == "bearer" else None
+        if rsu is None:
+            raise HTTPException(status_code=401, detail="not authorized")
+        try:
+            envelopes = [b64d(e) for e in body.envelopes]
+            acks = ingest.flush(rsu, body.rsu_id, b64d(body.flush_id), envelopes)
+        except (FlushRejected, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="flush rejected") from exc
+        return {"acks": [b64e(a) for a in acks]}
+
     return app
 
 
 def create_admin_app(
-    pcs: PCS, state: PCSState, admin_token_hash: str, scheduler: Scheduler | None = None
+    pcs: PCS,
+    state: PCSState,
+    admin_token_hash: str,
+    scheduler: Scheduler | None = None,
+    ingest: Ingest | None = None,
 ) -> FastAPI:
     """The admin calls of section 8. Every request must come from a loopback address and
     carry the admin bearer token (section 4); the server keeps only the token's hash."""
@@ -286,7 +329,44 @@ def create_admin_app(
 
     @app.post("/admin/force_batch")
     def force_batch() -> dict[str, Any]:
-        return {"index": _meta_out(pcs.build_batch())}
+        """Builds every region whose chunk qualifies, now (SPEC-QUESTION 58)."""
+        built = pcs.build_all(force=True)
+        return {"index": _meta_out(built[0] if built else None), "indexes": len(built)}
+
+    @app.get("/admin/alarms")
+    def list_alarms(since: int = 0) -> dict[str, Any]:
+        """P2 §10 list_alarms."""
+        return {
+            "alarms": [
+                {
+                    "id": a.id,
+                    "time": a.time_ms,
+                    "kind": a.kind,
+                    "vid": None if a.vid is None else b64e(a.vid),
+                    "seq": a.seq,
+                    "rsu_id": a.rsu_id,
+                    "region_id": a.region_id,
+                    "detail": a.detail,
+                }
+                for a in state.alarms(since)
+            ]
+        }
+
+    @app.post("/admin/vehicles/delete_records")
+    def delete_by_vid(body: VidIn) -> dict[str, int]:
+        """P2 §10 delete_by_vid: every live record of one vehicle."""
+        return {"deleted": pcs.delete_by_vid(b64d(body.vid))}
+
+    @app.post("/admin/vehicles/reset_chain")
+    def reset_vehicle_chain(body: ResetIn) -> dict[str, bool]:
+        """P2 §10 reset_vehicle_chain (SPEC-QUESTION 46)."""
+        if ingest is None:
+            raise HTTPException(status_code=503, detail="ingest is not configured")
+        try:
+            ingest.reset_vehicle_chain(b64d(body.vid), body.next_seq)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True}
 
     @app.post("/admin/force_consolidate")
     def force_consolidate() -> dict[str, Any]:
@@ -366,8 +446,9 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(f"{PASSPHRASE_ENV} must be set")
     cfg = config.load(args.config)
     keys = load_or_create_keys(Path(args.keys), passphrase.encode("utf-8"))
-    if args.hpke_key:  # used by Phase 2 ingest (P2-M3)
-        load_or_create_hpke_key(Path(args.hpke_key), passphrase.encode("utf-8"))
+    hpke_key = None
+    if args.hpke_key:
+        hpke_key = load_or_create_hpke_key(Path(args.hpke_key), passphrase.encode("utf-8"))
     state = PCSState(args.state)
     admin_token_hash = hash_token(Path(args.admin_token_file).read_text().strip())
     store = HttpStorage(
@@ -377,10 +458,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     pcs = PCS(cfg, keys, state, store)
     pcs.recover()
-    scheduler = None if args.no_scheduler else Scheduler(pcs, cfg.delta_s)
+    ingest = None if hpke_key is None else Ingest(pcs, state, Registry(state), hpke_key)
+    extra = [] if ingest is None else [ingest.check_gaps]
+    # P2 §7.3: the batching rule is checked every second; it waits for Delta itself
+    scheduler = None if args.no_scheduler else Scheduler(pcs, 1.0, extra)
 
     tls = (args.tls_cert, args.tls_key)
-    admin_app = create_admin_app(pcs, state, admin_token_hash, scheduler)
+    admin_app = create_admin_app(pcs, state, admin_token_hash, scheduler, ingest)
     admin_sock = listening_socket("127.0.0.1", args.admin_port)
     admin = uvicorn.Server(server_config(admin_app, "127.0.0.1", args.admin_port, *tls))
     admin_thread = threading.Thread(
@@ -392,7 +476,7 @@ def main(argv: list[str] | None = None) -> None:
         admin_thread.start()
         while not admin.started and admin_thread.is_alive():
             time.sleep(0.05)
-        serve(create_app(pcs, state), args.host, args.port, *tls)
+        serve(create_app(pcs, state, ingest), args.host, args.port, *tls)
     finally:
         admin.should_exit = True
         admin_thread.join(10)

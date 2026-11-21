@@ -17,7 +17,7 @@ from cryptography.x509.oid import NameOID
 from rangesse.clients.do_client import DOClient
 from rangesse.clients.du_client import DUClient
 from rangesse.cloud import server as cloud_server
-from rangesse.config import Config
+from rangesse.config import phase1
 from rangesse.crypto import hash_token, new_token
 from rangesse.pcs import server as pcs_server
 from rangesse.pcs.core import PCS
@@ -212,7 +212,7 @@ def test_do_and_du_over_tls_end_to_end(
     cs_url, cs_token = tls_cloud
     store = HttpStorage(cs_url, cs_token, verify=cert[0])
     state = PCSState(tmp_path / "pcs.sqlite")
-    pcs = PCS(Config(m=16, h=4), KEYS, state, store, clock_ms=lambda: NOW)
+    pcs = PCS(phase1(m=16, h=4), KEYS, state, store, clock_ms=lambda: NOW)
     do_token, du_token = new_token(), new_token()
     state.add_user("owner", "do", hash_token(do_token))
     state.add_user("analyst", "du", hash_token(du_token))

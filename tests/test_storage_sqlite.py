@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from rangesse.config import Config, I1Mode
+from rangesse.config import I1Mode, phase1
 from rangesse.crypto import MasterKeys
 from rangesse.pcs.core import PCS, Record
 from rangesse.pcs.state import PCSState
@@ -74,7 +74,7 @@ def test_pcs_runs_on_the_sqlite_backend_with_a_trace(mode: I1Mode, tmp_path: Pat
     writer = TraceWriter(tmp_path / "trace.jsonl")
     backend = SQLiteStorage(tmp_path / "cs.sqlite")
     pcs = PCS(
-        Config(m=16, h=4, i1_mode=mode),
+        phase1(m=16, h=4, i1_mode=mode),
         MasterKeys.generate(),
         PCSState(":memory:"),
         TracedStorage(backend, writer),

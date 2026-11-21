@@ -8,6 +8,7 @@ key-handling module (P2 §12; tests/test_rsu.py checks it).
 
 from __future__ import annotations
 
+import math
 import random
 import threading
 import time
@@ -126,8 +127,10 @@ class RsuNode:
                     self._send(out, out.attempts + 1)  # rule 4: same flush_id, same envelopes
                 return
             due = now >= self._next_due
-            while self._next_due <= now:
-                self._next_due += self._cfg.flush_interval_s
+            if due:  # the next slot on the T grid after now, in one step (a clock jump or a
+                # long pause must not loop once per missed slot)
+                t = self._cfg.flush_interval_s
+                self._next_due += (math.floor((now - self._next_due) / t) + 1) * t
             if due or self._state.waiting_count() >= self._cfg.n_flush:
                 # A fresh random flush_id; SystemRandom.randbytes reads os.urandom
                 flush_id = self._rng.randbytes(FLUSH_ID_LEN)

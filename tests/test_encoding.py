@@ -82,6 +82,17 @@ def test_payload_layout() -> None:
     assert b[32:34] == b"hi" and b[34:] == bytes(30)
 
 
+def test_payload_header_carries_seq() -> None:
+    """P2 §5.3: the ten reserved bytes become seq (8) and two zero bytes."""
+    pl = PayloadPlain(b"VEHICLE1", 5, 7, b"hi", seq=0x0102030405060708)
+    b = enc.encode_payload(pl, 64)
+    assert b[22:30] == bytes.fromhex("0102030405060708") and b[30:32] == bytes(2)
+    assert enc.decode_payload(b, 64) == pl
+    for bad_seq in (-1, 2**64):
+        with pytest.raises(ValueError):
+            enc.encode_payload(PayloadPlain(b"VEHICLE1", 5, 7, b"", seq=bad_seq), 64)
+
+
 def test_payload_rejects() -> None:
     with pytest.raises(ValueError):
         enc.encode_payload(PayloadPlain(b"V" * 8, 0, 0, b"x" * 993), 1024)
@@ -89,7 +100,7 @@ def test_payload_rejects() -> None:
     with pytest.raises(ValueError):
         enc.encode_payload(PayloadPlain(b"V" * 7, 0, 0, b""), 1024)
     good = enc.encode_payload(PayloadPlain(b"V" * 8, 0, 0, b"ab"), 64)
-    for i in (25, 40):  # reserved byte, padding byte
+    for i in (30, 31, 40):  # the two reserved bytes after seq (P2 §5.3), a padding byte
         bad = bytearray(good)
         bad[i] = 1
         with pytest.raises(ValueError):

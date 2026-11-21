@@ -295,3 +295,35 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
 
     (`rangesse/envelope.py` `dummy_ack`, `rangesse/vehicle/client.py`, `rangesse/config.py`; the PCS sends
     dummy acks from P2-M3, `rangesse/pcs/ingest.py`)
+58. **Open.** **What does force_batch force (P2 §7.3: "force_batch ... use[s] this same rule")?** If force_batch also
+    waited for Delta it would force nothing, and the Phase 1 tests and the scheduler-less admin path could never
+    build. *Reading for now:* a forced build (admin force_batch, Phase 1 `build_batch()`) skips only the timing
+    condition (Delta or B_max). The chunk must still qualify; no path builds one that does not.
+    (`rangesse/pcs/batching.py` `decide`, `rangesse/pcs/core.py` `build_all`)
+59. **Open.** **Merges can break the n_min / k_min invariant (P2 §7.3 invariant vs §7.4).** A merge drops cancelled
+    INS/DEL pairs, so s qualifying indexes can merge into one with fewer than n_min tuples or k_min vids, and §7.3
+    says every index on the cloud qualifies. *Reading for now:*
+    - The PCS checks the survivors before rekeying or uploading anything.
+    - If they do not qualify, nothing is merged: the old indexes stay, a `MERGE_DEFERRED` alarm is logged, and
+      that (region, level) is blocked.
+    - When the level gains another index, all of its indexes are merged together.
+
+    Leakage: the CS has already downloaded the s indexes, so it sees a merge download with no upload. That is a
+    new row for P1 §10's consolidation entry: it tells the CS that many of those records were deleted.
+    Alternatives: merge anyway, accepting smaller merged indexes (their records were uploaded in qualifying
+    batches); or decide from the directory before downloading, which would need the tombstones' locations.
+    (`rangesse/pcs/core.py` `_merge`, `_pick_merge`)
+60. **Open.** **Seqs below a reset point (#46 reset_vehicle_chain).** After `reset_vehicle_chain(vid, next_seq)`, an
+    envelope with seq < next_seq that was never recorded arrives (for example, a late resend). *Reading for now:*
+    it is acked REJECTED and not recorded; the reset point's own envelope needs no predecessor. Seqs already in
+    the chain table keep their duplicate handling. (`rangesse/pcs/ingest.py`)
+61. **Open.** **Small details of the M3 implementation, recorded for review.**
+    - A RECORD whose data_len exceeds this deployment's max_data_len (P − 32; equal to 992 only when P = 1,024) is
+      rejected in step 3, since it cannot fit a payload.
+    - OPEN_FAILED and AUTH_FAILED go to a refusal log (time, kind, rsu_id, digest), separate from the alarm log.
+    - Each region's Delta timer is kept in memory. After a restart it starts again at zero, so a build can come up
+      to Delta late, never early.
+    - Phase 1 databases are not migrated: the Phase 2 schema adds columns, so a Phase 1 `pcs.sqlite` must be
+      recreated.
+    - The PCS server's scheduler now ticks every second. A Phase 1 run builds every Delta as before, because the
+      rule waits for Delta.

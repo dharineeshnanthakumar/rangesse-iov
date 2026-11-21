@@ -702,3 +702,19 @@ def test_dummy_ack_counts_as_no_ack_at_the_vehicle(tmp_path: Path) -> None:
     with pytest.raises(envelope.AckError):
         v.accept_ack(p, c, envelope.dummy_ack(c.digest))
     world.close()
+
+
+def test_a_clock_jump_does_not_stall_the_flush_loop(rig: Rig) -> None:
+    """After a jump of many T (a long pause, or a clock step), the next tick flushes at once
+    and the schedule moves to the next slot in one step."""
+    rig.node.submit(env(1))
+    rig.clock.t += 10.0 * 10**8
+    rig.node.tick()
+    assert len(rig.pcs.calls) == 1
+    rig.node.submit(env(2))
+    rig.clock.t += 9.9
+    rig.node.tick()
+    assert len(rig.pcs.calls) == 1  # the next slot is a whole T away
+    rig.clock.t += 0.1
+    rig.node.tick()
+    assert len(rig.pcs.calls) == 2

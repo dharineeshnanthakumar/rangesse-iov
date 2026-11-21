@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from rangesse.config import Config, I1Mode
+from rangesse.config import I1Mode, phase1
 from rangesse.datagen.speeds import generate
 from rangesse.encoding import IndexTuple, Op, PayloadPlain, encode_payload, encode_tuple
 from rangesse.eval import trace_export, workloads
@@ -43,7 +43,7 @@ def walk(value: Any) -> Iterator[tuple[str | None, Any]]:
 @pytest.fixture(params=[("local", True), ("remote", True), ("local", False)])
 def exported(request: pytest.FixtureRequest, tmp_path: Path) -> dict[str, Any]:
     mode, rekey = request.param
-    cfg = Config(i1_mode=mode, rekey_payloads=rekey, route="scoped")  # type: ignore[arg-type]
+    cfg = phase1(i1_mode=mode, rekey_payloads=rekey, route="scoped")  # type: ignore[arg-type]
     data = generate(600, seed=11, skew=0.3)
     windows = [(int(data.ts[0]), int(data.ts[299])), (int(data.ts[300]), int(data.ts[-1]))]
     workload = workloads.uniform(60, seed=12).with_windows(windows, seed=13)
@@ -183,7 +183,7 @@ def test_invisible_queries(tmp_path: Path, mode: I1Mode) -> None:
     data = generate(200, seed=1)
     workload = workloads.Workload("empty", (workloads.Query(250, 255),))
     _, truth_path = trace_export.run(
-        tmp_path, Config(i1_mode=mode), data, workload, batches=1, deletes=0, seed=1
+        tmp_path, phase1(i1_mode=mode), data, workload, batches=1, deletes=0, seed=1
     )
     (q,) = json.loads(truth_path.read_text())["queries"]
     assert q["results"] == 0

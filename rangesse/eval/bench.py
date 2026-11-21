@@ -49,7 +49,7 @@ from typing import Any
 import numpy as np
 
 from rangesse.cloud.server import create_app as create_cloud_app
-from rangesse.config import Config
+from rangesse.config import Config, phase1
 from rangesse.crypto import MasterKeys, hash_token, new_token
 from rangesse.datagen.speeds import Dataset, generate
 from rangesse.encoding import IndexTuple, Op
@@ -59,7 +59,7 @@ from rangesse.eval.storage_model import I1_ENTRY_BYTES, I2_ENTRY_BYTES, i1_entri
 from rangesse.eval.workloads import Query, Workload
 from rangesse.index import IndexMeta, build_index
 from rangesse.pcs.core import PCS, MergeResult
-from rangesse.pcs.state import NewRecord, PCSState
+from rangesse.pcs.state import DIRECT_REGION, NewRecord, PCSState
 from rangesse.serving import serve_in_thread
 from rangesse.storage.http import HttpStorage
 from rangesse.storage.memory import MemoryStorage
@@ -463,12 +463,18 @@ def directory_bytes(folder: Path, n: int) -> tuple[float, float]:
                 rids.append(rid)
                 batch.append(
                     NewRecord(
-                        os.urandom(16), rid, int(gen.integers(256)), 1_700_000_000_000 + i, b""
+                        os.urandom(16),
+                        rid,
+                        int(gen.integers(256)),
+                        1_700_000_000_000 + i,
+                        b"",
+                        vid=os.urandom(8),  # a direct_ingest record: vid, no seq (P2 §10)
                     )
                 )
             state.add_records(batch, 0)
         meta = IndexMeta(os.urandom(16), n, 1 << max(1, (n - 1).bit_length()), 0, 0, None)
-        state.commit_batch(meta, rids, purge_deleted=False)  # locations become the index_id
+        # locations become the index_id
+        state.commit_batch(meta, DIRECT_REGION, rids, purge_deleted=False)
         conn = state._conn
         names = [
             r[0]
@@ -490,7 +496,7 @@ def directory_bytes(folder: Path, n: int) -> tuple[float, float]:
 def e1(profile: Profile, seed: int, folder: Path) -> Experiment:
     exp = Experiment("E1_storage", "Storage per tuple vs n")
     exp.backends.add("none (counted) and in-process builds; PCS directory in SQLite")
-    cfg = Config()
+    cfg = phase1()
     exp.config(cfg)
     biggest = max(profile.e1_counted + profile.e1_built + profile.e1_directory)
     data = generate(biggest, seed=seed)
@@ -562,7 +568,7 @@ def e2(profile: Profile, seed: int, folder: Path) -> Experiment:
     exp.seeds["data"] = data.meta()
     clock = clock_after(data)
 
-    cfg = Config()
+    cfg = phase1()
     exp.config(cfg)
     for n in profile.e2_build:
 
@@ -586,7 +592,7 @@ def e2(profile: Profile, seed: int, folder: Path) -> Experiment:
             }
         )
 
-    merge_cfg = Config(s=2)
+    merge_cfg = phase1(s=2)
     exp.config(merge_cfg)
     per_level: dict[int, list[float]] = {}
     tuples_per_level: dict[int, int] = {}
@@ -629,7 +635,7 @@ def e2(profile: Profile, seed: int, folder: Path) -> Experiment:
         )
         progress(f"    E2 merge level {level}: median {ms(median(samples))} ms")
 
-    ingest_cfg = Config()  # s = 4, as in section 3
+    ingest_cfg = phase1()  # s = 4, as in section 3
     total = profile.e2_ingest_batch * profile.e2_ingest_batches
     cuts = even_cuts(total, profile.e2_ingest_batches)
     parts: dict[str, list[float]] = {"insert": [], "build": [], "merge": [], "total": []}
@@ -754,7 +760,7 @@ def e3(profile: Profile, seed: int, folder: Path) -> Experiment:
     for backend in ("sqlite", "http"):
         exp.backends.add(backend)
         for mode in ("local", "remote"):
-            base = Config(i1_mode=mode)
+            base = phase1(i1_mode=mode)
             exp.config(base)
             for n in profile.e3_n:
                 with harness(base, backend, folder, clock_ms) as h:
@@ -858,7 +864,7 @@ def e4(profile: Profile, seed: int, folder: Path) -> Experiment:
             workloads.realistic(profile.e4_queries, seed=seed + 1),
         ]
         for policy in ("all_l2", "live_only"):
-            cfg = Config(fetch_policy=policy)
+            cfg = phase1(fetch_policy=policy)
             exp.config(cfg)
             with harness(cfg, "memory", folder, clock_after(data)) as h:
                 load(h.pcs, data, [(0, len(data))])
@@ -919,7 +925,7 @@ def e5(profile: Profile, seed: int, folder: Path) -> Experiment:
     exp.seeds["queries"] = seed + 1
     w = workloads.fixed_width(10, profile.e5_queries, seed=seed + 1)
     exp.workload(w)
-    cfg = Config()  # s = 4, as in section 3
+    cfg = phase1()  # s = 4, as in section 3
     exp.config(cfg)
     for delta in profile.e5_deltas:
         sim = {"now": start_ms}
@@ -974,7 +980,7 @@ def e5(profile: Profile, seed: int, folder: Path) -> Experiment:
     total = profile.e5_rekey_batch * profile.e5_rekey_batches
     rekey_data = generate(total, seed=seed)
     for rekey in (False, True):
-        rcfg = Config(s=2, rekey_payloads=rekey)
+        rcfg = phase1(s=2, rekey_payloads=rekey)
         exp.config(rcfg)
         moved: dict[str, list[float]] = {"down": [], "up": []}
 

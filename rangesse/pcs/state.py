@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS manifest (
     m2 INTEGER NOT NULL,
     min_ts INTEGER NOT NULL,
     max_ts INTEGER NOT NULL,
-    c BLOB
+    c BLOB,
+    region_id INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS directory (
     handle BLOB PRIMARY KEY,
@@ -49,9 +50,15 @@ CREATE TABLE IF NOT EXISTS directory (
     a INTEGER NOT NULL,
     ts INTEGER NOT NULL,
     state TEXT NOT NULL,
-    location TEXT NOT NULL
+    location TEXT NOT NULL,
+    vid BLOB NOT NULL,
+    seq INTEGER,
+    rsu_id INTEGER,
+    region_id INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS directory_location ON directory (location);
+CREATE UNIQUE INDEX IF NOT EXISTS directory_vid_seq ON directory (vid, seq);
+CREATE INDEX IF NOT EXISTS directory_vid ON directory (vid, state);
 CREATE TABLE IF NOT EXISTS buffer (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     slot TEXT NOT NULL,
@@ -60,8 +67,11 @@ CREATE TABLE IF NOT EXISTS buffer (
     a INTEGER NOT NULL,
     ts INTEGER NOT NULL,
     payload BLOB,
-    ciphertext BLOB
+    ciphertext BLOB,
+    region_id INTEGER NOT NULL,
+    vid BLOB NOT NULL
 );
+CREATE INDEX IF NOT EXISTS buffer_region ON buffer (slot, region_id, seq);
 CREATE TABLE IF NOT EXISTS counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -99,6 +109,64 @@ CREATE TABLE IF NOT EXISTS rsus (
     region_id INTEGER NOT NULL,
     token_hash TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS chain (
+    vid BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    record_hash BLOB NOT NULL,
+    status INTEGER NOT NULL,
+    handle BLOB NOT NULL,
+    rsu_id INTEGER NOT NULL,
+    PRIMARY KEY (vid, seq)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS expectations (
+    vid BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    prev_hash BLOB NOT NULL,
+    PRIMARY KEY (vid, seq)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS gaps (
+    vid BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    opened_at INTEGER NOT NULL,
+    alarmed INTEGER NOT NULL,
+    PRIMARY KEY (vid, seq)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chain_reset (
+    vid BLOB PRIMARY KEY,
+    next_seq INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS alarms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    time INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    vid BLOB,
+    seq INTEGER,
+    rsu_id INTEGER,
+    region_id INTEGER,
+    detail TEXT
+);
+CREATE TABLE IF NOT EXISTS refusals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    time INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    rsu_id INTEGER NOT NULL,
+    digest BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS flush_log (
+    rsu_id INTEGER NOT NULL,
+    flush_id BLOB NOT NULL,
+    acks BLOB NOT NULL,
+    PRIMARY KEY (rsu_id, flush_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS staging_alarm (
+    region_id INTEGER PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS merge_blocked (
+    region_id INTEGER NOT NULL,
+    level INTEGER NOT NULL,
+    n_indexes INTEGER NOT NULL,
+    PRIMARY KEY (region_id, level)
+);
 CREATE TABLE IF NOT EXISTS gc_queue (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -113,11 +181,27 @@ ROLE_DO = "do"
 ROLE_DU = "du"
 GC_INDEX = "index"
 GC_PAYLOAD = "payload"
+# P2 §10, SPEC-QUESTION 48: the region of Phase 1 (direct_ingest) inserts. RSU regions are
+# uint32, so a negative id never collides with one.
+DIRECT_REGION = -1
 
 
 class RecordState(Enum):
     LIVE = "LIVE"
     DELETE_PENDING = "DELETE_PENDING"
+
+
+class Alarm(NamedTuple):
+    """One entry of the alarm log (P2 §7.2, §7.3), readable by admin."""
+
+    id: int
+    time_ms: int
+    kind: str
+    vid: bytes | None
+    seq: int | None
+    rsu_id: int | None
+    region_id: int | None
+    detail: str | None
 
 
 class UnknownRecord(Exception):
@@ -133,6 +217,20 @@ class DirEntry(NamedTuple):
     ts: int
     state: RecordState
     location: str  # "open", "closing" or the index_id in hex (SPEC-QUESTION 8)
+    vid: bytes = b""
+    region_id: int = DIRECT_REGION
+
+
+class HandleEntry(NamedTuple):
+    """A directory entry found by handle (P2 §5.3)."""
+
+    rid: bytes
+    vid: bytes
+    seq: int | None
+    rsu_id: int | None
+    region_id: int
+    state: RecordState
+    location: str
 
 
 class BufferRow(NamedTuple):
@@ -143,6 +241,8 @@ class BufferRow(NamedTuple):
     ts: int
     payload: bytes | None  # plaintext P bytes; a tombstone has none
     ciphertext: bytes | None  # set once, before upload (SPEC-QUESTION 5)
+    region_id: int = DIRECT_REGION
+    vid: bytes = b""  # a tombstone carries its record's vid (P2 §7.3, k_min)
 
 
 class NewRecord(NamedTuple):
@@ -151,6 +251,10 @@ class NewRecord(NamedTuple):
     a: int
     ts: int
     payload: bytes
+    vid: bytes = b""
+    seq: int | None = None  # None for a Phase 1 insert (SPEC-QUESTION 48)
+    rsu_id: int | None = None  # the forwarding RSU (P2 §5.3)
+    region_id: int = DIRECT_REGION
 
 
 class GCItem(NamedTuple):
@@ -164,6 +268,7 @@ class ManifestEntry:
     meta: IndexMeta
     level: int
     tier: str
+    region_id: int = DIRECT_REGION
 
 
 @dataclass(frozen=True)
@@ -183,19 +288,29 @@ def _decode_c(blob: bytes | None) -> tuple[int, ...] | None:
     return None if blob is None else struct.unpack(f">{len(blob) // 4}I", blob)
 
 
-_ROW_COLUMNS = "seq, op, rid, a, ts, payload, ciphertext"
-_MANIFEST_COLUMNS = "index_id, n, m2, min_ts, max_ts, c, level, tier"
+_ROW_COLUMNS = "seq, op, rid, a, ts, payload, ciphertext, region_id, vid"
+_MANIFEST_COLUMNS = "index_id, n, m2, min_ts, max_ts, c, level, tier, region_id"
 
 
 def _row(values: Sequence[object]) -> BufferRow:
-    seq, op, rid, a, ts, payload, ciphertext = values
-    return BufferRow(seq, Op(op), rid, a, ts, payload, ciphertext)  # type: ignore[arg-type]
+    seq, op, rid, a, ts, payload, ciphertext, region_id, vid = values
+    return BufferRow(
+        seq,  # type: ignore[arg-type]
+        Op(op),  # type: ignore[arg-type]
+        rid,  # type: ignore[arg-type]
+        a,  # type: ignore[arg-type]
+        ts,  # type: ignore[arg-type]
+        payload,  # type: ignore[arg-type]
+        ciphertext,  # type: ignore[arg-type]
+        region_id,  # type: ignore[arg-type]
+        vid,  # type: ignore[arg-type]
+    )
 
 
 def _manifest_entry(r: Sequence[object]) -> ManifestEntry:
-    index_id, n, m2, min_ts, max_ts, c, level, tier = r
+    index_id, n, m2, min_ts, max_ts, c, level, tier, region_id = r
     meta = IndexMeta(index_id, n, m2, min_ts, max_ts, _decode_c(c))  # type: ignore[arg-type]
-    return ManifestEntry(meta, level, tier)  # type: ignore[arg-type]
+    return ManifestEntry(meta, level, tier, region_id)  # type: ignore[arg-type]
 
 
 class PCSState:
@@ -255,21 +370,43 @@ class PCSState:
 
     def add_records(self, records: Sequence[NewRecord], clamped: int) -> None:
         with self._tx() as db:
-            db.executemany(
-                "INSERT INTO buffer (slot, op, rid, a, ts, payload) VALUES (?, ?, ?, ?, ?, ?)",
-                [(OPEN, int(Op.INS), r.rid, r.a, r.ts, r.payload) for r in records],
-            )
-            db.executemany(
-                "INSERT INTO directory (handle, rid, a, ts, state, location) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                [(r.handle, r.rid, r.a, r.ts, RecordState.LIVE.value, OPEN) for r in records],
-            )
-            if clamped:
-                db.execute(
-                    "INSERT INTO counters (name, value) VALUES ('clamped', ?) "
-                    "ON CONFLICT (name) DO UPDATE SET value = value + excluded.value",
-                    (clamped,),
+            self.add_records_in(db, records, clamped)
+
+    def add_records_in(
+        self, db: sqlite3.Connection, records: Sequence[NewRecord], clamped: int
+    ) -> None:
+        """add_records inside the caller's transaction (P2 §7.1 step 4). Each record goes to
+        its region's staging buffer (P2 §7.3)."""
+        db.executemany(
+            "INSERT INTO buffer (slot, op, rid, a, ts, payload, region_id, vid) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(OPEN, int(Op.INS), r.rid, r.a, r.ts, r.payload, r.region_id, r.vid) for r in records],
+        )
+        db.executemany(
+            "INSERT INTO directory (handle, rid, a, ts, state, location, vid, seq, rsu_id, "
+            "region_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    r.handle,
+                    r.rid,
+                    r.a,
+                    r.ts,
+                    RecordState.LIVE.value,
+                    OPEN,
+                    r.vid,
+                    r.seq,
+                    r.rsu_id,
+                    r.region_id,
                 )
+                for r in records
+            ],
+        )
+        if clamped:
+            db.execute(
+                "INSERT INTO counters (name, value) VALUES ('clamped', ?) "
+                "ON CONFLICT (name) DO UPDATE SET value = value + excluded.value",
+                (clamped,),
+            )
 
     def delete_record(self, handle: bytes) -> str:
         """Apply 7.2 steps 1 to 3 atomically. Returns the location the record was in.
@@ -277,28 +414,61 @@ class PCSState:
         handle is the rid the DO was given; the tombstone carries the current storage rid.
         """
         with self._tx() as db:
-            row = db.execute(
-                "SELECT rid, a, ts, state, location FROM directory WHERE handle = ?", (handle,)
-            ).fetchone()
-            if row is None:
-                raise UnknownRecord
-            rid, a, ts, state, location = row
-            if state == RecordState.DELETE_PENDING.value:
-                raise AlreadyDeleted
-            if location == OPEN:
-                db.execute("DELETE FROM buffer WHERE rid = ? AND slot = ?", (rid, OPEN))
-                db.execute("DELETE FROM directory WHERE rid = ?", (rid,))
-                return str(location)
-            # SPEC-QUESTION: 8  a record in the closing buffer gets a tombstone, as if indexed
-            db.execute(
-                "INSERT INTO buffer (slot, op, rid, a, ts) VALUES (?, ?, ?, ?, ?)",
-                (OPEN, int(Op.DEL), rid, a, ts),
-            )
-            db.execute(
-                "UPDATE directory SET state = ? WHERE rid = ?",
-                (RecordState.DELETE_PENDING.value, rid),
-            )
+            return self.delete_in(db, handle)
+
+    def delete_in(self, db: sqlite3.Connection, handle: bytes) -> str:
+        """delete_record inside the caller's transaction. The tombstone goes to the staging
+        buffer of the record's own region, with the record's vid (P2 §9.1)."""
+        row = db.execute(
+            "SELECT rid, a, ts, state, location, region_id, vid FROM directory WHERE handle = ?",
+            (handle,),
+        ).fetchone()
+        if row is None:
+            raise UnknownRecord
+        rid, a, ts, state, location, region_id, vid = row
+        if state == RecordState.DELETE_PENDING.value:
+            raise AlreadyDeleted
+        if location == OPEN:
+            db.execute("DELETE FROM buffer WHERE rid = ? AND slot = ?", (rid, OPEN))
+            db.execute("DELETE FROM directory WHERE rid = ?", (rid,))
             return str(location)
+        # SPEC-QUESTION: 8  a record in the closing buffer gets a tombstone, as if indexed
+        db.execute(
+            "INSERT INTO buffer (slot, op, rid, a, ts, region_id, vid) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (OPEN, int(Op.DEL), rid, a, ts, region_id, vid),
+        )
+        db.execute(
+            "UPDATE directory SET state = ? WHERE rid = ?",
+            (RecordState.DELETE_PENDING.value, rid),
+        )
+        return str(location)
+
+    def by_handle(self, handle: bytes, db: sqlite3.Connection | None = None) -> HandleEntry | None:
+        """Directory lookup by handle (P2 §5.3)."""
+        with self._lock:
+            row = (
+                (db or self._conn)
+                .execute(
+                    "SELECT rid, vid, seq, rsu_id, region_id, state, location FROM directory "
+                    "WHERE handle = ?",
+                    (handle,),
+                )
+                .fetchone()
+            )
+        if row is None:
+            return None
+        rid, vid, seq, rsu_id, region_id, state, location = row
+        return HandleEntry(rid, vid, seq, rsu_id, region_id, RecordState(state), location)
+
+    def live_handles_of(self, vid: bytes) -> list[bytes]:
+        """Handles of every LIVE record of one vehicle (P2 §9.1 delete_by_vid)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT handle FROM directory WHERE vid = ? AND state = ?",
+                (vid, RecordState.LIVE.value),
+            ).fetchall()
+        return [bytes(r[0]) for r in rows]
 
     def storage_rid(self, handle: bytes) -> bytes | None:
         """The current storage rid of the record the DO knows by handle."""
@@ -319,29 +489,38 @@ class PCSState:
         return self.directory_entries([rid]).get(rid)
 
     def directory_entries(self, rids: Collection[bytes]) -> dict[bytes, DirEntry]:
+        """Directory lookup by storage rid (P2 §5.3)."""
         found: dict[bytes, DirEntry] = {}
         with self._lock:
             for rid in rids:
                 row = self._conn.execute(
-                    "SELECT a, ts, state, location FROM directory WHERE rid = ?", (rid,)
+                    "SELECT a, ts, state, location, vid, region_id FROM directory WHERE rid = ?",
+                    (rid,),
                 ).fetchone()
                 if row is not None:
-                    found[rid] = DirEntry(row[0], row[1], RecordState(row[2]), row[3])
+                    found[rid] = DirEntry(
+                        row[0], row[1], RecordState(row[2]), row[3], row[4], row[5]
+                    )
         return found
 
     # --- Build batch (7.3) ------------------------------------------------------------
 
-    def close_batch(self, b_max: int) -> list[BufferRow]:
-        """Swap: the oldest b_max open rows become the closing buffer (7.3 step 1).
-
-        An existing closing buffer, left by a failed build, is returned instead.
+    def close_batch(self, region_id: int, n: int) -> list[BufferRow]:
+        """Swap: the oldest n open rows of one region become its closing buffer (7.3 step 1;
+        P2 §7.3 chooses n). An existing closing buffer of the region, left by a failed build,
+        is returned instead.
         """
         with self._tx() as db:
-            query = f"SELECT {_ROW_COLUMNS} FROM buffer WHERE slot = ? ORDER BY seq"  # noqa: S608
-            existing = db.execute(query, (CLOSING,)).fetchall()
+            query = (
+                f"SELECT {_ROW_COLUMNS} FROM buffer "  # noqa: S608
+                "WHERE slot = ? AND region_id = ? ORDER BY seq"
+            )
+            existing = db.execute(query, (CLOSING, region_id)).fetchall()
             if existing:
                 return [_row(r) for r in existing]
-            rows = [_row(r) for r in db.execute(f"{query} LIMIT ?", (OPEN, b_max)).fetchall()]
+            rows = [
+                _row(r) for r in db.execute(f"{query} LIMIT ?", (OPEN, region_id, n)).fetchall()
+            ]
             db.executemany(
                 "UPDATE buffer SET slot = ? WHERE seq = ?", [(CLOSING, r.seq) for r in rows]
             )
@@ -351,8 +530,32 @@ class PCSState:
             )
             return rows
 
-    def has_closing(self) -> bool:
-        return self._count("SELECT COUNT(*) FROM buffer WHERE slot = ?", (CLOSING,)) > 0
+    def closing_regions(self) -> list[int]:
+        """Regions with a closing buffer, left by an interrupted build."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT region_id FROM buffer WHERE slot = ? ORDER BY region_id",
+                (CLOSING,),
+            ).fetchall()
+        return [int(r[0]) for r in rows]
+
+    def staging_regions(self) -> list[int]:
+        """Regions whose staging buffer holds any tuple."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT region_id FROM buffer WHERE slot = ? ORDER BY region_id", (OPEN,)
+            ).fetchall()
+        return [int(r[0]) for r in rows]
+
+    def staged_vids(self, region_id: int) -> list[bytes]:
+        """The vid of each tuple in a region's staging buffer, oldest first (P2 §7.3). A
+        tombstone carries its record's vid."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT vid FROM buffer WHERE slot = ? AND region_id = ? ORDER BY seq",
+                (OPEN, region_id),
+            ).fetchall()
+        return [bytes(r[0]) for r in rows]
 
     def store_ciphertexts(self, items: Sequence[tuple[int, bytes]]) -> None:
         """Persist sealed payloads by buffer seq, before upload (SPEC-QUESTION 5)."""
@@ -362,7 +565,9 @@ class PCSState:
                 [(ct, seq) for seq, ct in items],
             )
 
-    def commit_batch(self, meta: IndexMeta, ins_rids: Sequence[bytes], purge_deleted: bool) -> None:
+    def commit_batch(
+        self, meta: IndexMeta, region_id: int, ins_rids: Sequence[bytes], purge_deleted: bool
+    ) -> None:
         """Manifest entry, directory locations, drop closing buffer: one transaction (7.3 5-6).
 
         With purge_deleted, the payloads of this batch's records that were deleted while it
@@ -372,16 +577,24 @@ class PCSState:
         with self._tx() as db:
             epoch = self._bump_epoch(db)
             db.execute(
-                "INSERT INTO manifest (index_id, level, tier, n, m2, min_ts, max_ts, c) "
-                "VALUES (?, 0, 'cloud', ?, ?, ?, ?, ?)",
-                (meta.index_id, meta.n, meta.m2, meta.min_ts, meta.max_ts, _encode_c(meta.c)),
+                "INSERT INTO manifest (index_id, level, tier, n, m2, min_ts, max_ts, c, "
+                "region_id) VALUES (?, 0, 'cloud', ?, ?, ?, ?, ?, ?)",
+                (
+                    meta.index_id,
+                    meta.n,
+                    meta.m2,
+                    meta.min_ts,
+                    meta.max_ts,
+                    _encode_c(meta.c),
+                    region_id,
+                ),
             )
             db.execute("DELETE FROM pending_index WHERE index_id = ?", (meta.index_id,))
             db.executemany(
                 "UPDATE directory SET location = ? WHERE rid = ?",
                 [(location, rid) for rid in ins_rids],
             )
-            db.execute("DELETE FROM buffer WHERE slot = ?", (CLOSING,))
+            db.execute("DELETE FROM buffer WHERE slot = ? AND region_id = ?", (CLOSING, region_id))
             if purge_deleted:
                 pending = db.execute(
                     "SELECT rid FROM directory WHERE location = ? AND state = ?",
@@ -426,6 +639,12 @@ class PCSState:
             ).fetchall()
         return tuple(_manifest_entry(r) for r in rows)
 
+    def abandon_merge(self) -> None:
+        """Drop the merge in progress without committing it (P2 §7.3 invariant)."""
+        with self._tx() as db:
+            db.execute("DELETE FROM merge_job")
+            db.execute("DELETE FROM merge_rekey")
+
     def merge_job(self) -> tuple[int, list[bytes]] | None:
         """The merge in progress: its level and the index_ids being merged."""
         with self._lock:
@@ -466,8 +685,10 @@ class PCSState:
         renames: Mapping[bytes, bytes],
         kept_ins: Sequence[bytes],
         purge: Collection[bytes],
+        region_id: int = DIRECT_REGION,
     ) -> None:
-        """7.5 step 7 as one transaction, and step 8 queued.
+        """7.5 step 7 as one transaction, and step 8 queued. The new index keeps the region of
+        the indexes it merges (P2 §7.4).
 
         Adds the new entry (if anything survived), removes the old ones, drops the directory
         entries of cancelled records (SPEC-QUESTION 24), switches rekeyed records to their new
@@ -478,8 +699,8 @@ class PCSState:
             epoch = self._bump_epoch(db)
             if meta is not None:
                 db.execute(
-                    "INSERT INTO manifest (index_id, level, tier, n, m2, min_ts, max_ts, c) "
-                    "VALUES (?, ?, 'cloud', ?, ?, ?, ?, ?)",
+                    "INSERT INTO manifest (index_id, level, tier, n, m2, min_ts, max_ts, c, "
+                    "region_id) VALUES (?, ?, 'cloud', ?, ?, ?, ?, ?, ?)",
                     (
                         meta.index_id,
                         level,
@@ -488,6 +709,7 @@ class PCSState:
                         meta.min_ts,
                         meta.max_ts,
                         _encode_c(meta.c),
+                        region_id,
                     ),
                 )
                 db.execute("DELETE FROM pending_index WHERE index_id = ?", (meta.index_id,))
@@ -582,10 +804,92 @@ class PCSState:
             ).fetchone()
         return None if row is None else (row[0], row[1])
 
+    # --- Alarm log (P2 §7.2, §7.3) ---------------------------------------------------
+
+    def add_alarm_in(
+        self,
+        db: sqlite3.Connection,
+        time_ms: int,
+        kind: str,
+        vid: bytes | None = None,
+        seq: int | None = None,
+        rsu_id: int | None = None,
+        region_id: int | None = None,
+        detail: str | None = None,
+    ) -> None:
+        db.execute(
+            "INSERT INTO alarms (time, kind, vid, seq, rsu_id, region_id, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (time_ms, kind, vid, seq, rsu_id, region_id, detail),
+        )
+
+    def add_alarm(self, time_ms: int, kind: str, **fields: object) -> None:
+        with self._tx() as db:
+            self.add_alarm_in(db, time_ms, kind, **fields)  # type: ignore[arg-type]
+
+    def alarms(self, since_id: int = 0) -> list[Alarm]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, time, kind, vid, seq, rsu_id, region_id, detail FROM alarms "
+                "WHERE id > ? ORDER BY id",
+                (since_id,),
+            ).fetchall()
+        return [Alarm(*r) for r in rows]
+
+    def staging_overflow(self, region_id: int, overflowing: bool, time_ms: int) -> bool:
+        """Raise STAGING_OVERFLOW once per region until it clears (SPEC-QUESTION 47).
+        True if an alarm was raised now."""
+        with self._tx() as db:
+            raised = db.execute(
+                "SELECT 1 FROM staging_alarm WHERE region_id = ?", (region_id,)
+            ).fetchone()
+            if not overflowing:
+                if raised is not None:
+                    db.execute("DELETE FROM staging_alarm WHERE region_id = ?", (region_id,))
+                return False
+            if raised is not None:
+                return False
+            db.execute("INSERT INTO staging_alarm (region_id) VALUES (?)", (region_id,))
+            self.add_alarm_in(db, time_ms, "STAGING_OVERFLOW", region_id=region_id)
+            return True
+
+    # --- Merges that would break the n_min / k_min invariant (SPEC-QUESTION 59) ---------
+
+    def merge_blocks(self) -> dict[tuple[int, int], int]:
+        """(region_id, level) -> number of indexes at that level when its merge was deferred."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT region_id, level, n_indexes FROM merge_blocked"
+            ).fetchall()
+        return {(r[0], r[1]): r[2] for r in rows}
+
+    def block_merge(self, region_id: int, level: int, n_indexes: int, time_ms: int) -> None:
+        with self._tx() as db:
+            db.execute("DELETE FROM merge_job")
+            db.execute("DELETE FROM merge_rekey")
+            db.execute(
+                "INSERT OR REPLACE INTO merge_blocked (region_id, level, n_indexes) "
+                "VALUES (?, ?, ?)",
+                (region_id, level, n_indexes),
+            )
+            self.add_alarm_in(
+                db, time_ms, "MERGE_DEFERRED", region_id=region_id, detail=f"level {level}"
+            )
+
+    def unblock_merge(self, region_id: int, level: int) -> None:
+        with self._tx() as db:
+            db.execute(
+                "DELETE FROM merge_blocked WHERE region_id = ? AND level = ?", (region_id, level)
+            )
+
     # --- Stats ------------------------------------------------------------------------
 
-    def open_count(self) -> int:
-        return self._count("SELECT COUNT(*) FROM buffer WHERE slot = ?", (OPEN,))
+    def open_count(self, region_id: int | None = None) -> int:
+        if region_id is None:
+            return self._count("SELECT COUNT(*) FROM buffer WHERE slot = ?", (OPEN,))
+        return self._count(
+            "SELECT COUNT(*) FROM buffer WHERE slot = ? AND region_id = ?", (OPEN, region_id)
+        )
 
     def counts(self) -> dict[str, int]:
         with self._lock:

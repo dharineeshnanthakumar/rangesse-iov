@@ -190,3 +190,9 @@ def load(path: str | Path | None = None, env: Mapping[str, str] | None = None) -
         if raw is not None:
             values[name] = _parse_env(name, raw, values.get(name, getattr(defaults, name)))
     return Config(**values)
+
+
+def phase1(**changes: Any) -> Config:
+    """The Phase 1 baseline (P2 §10, SPEC-QUESTION 48): the DO insert and location-free query
+    on, and no anonymity thresholds, so a batch is the oldest min(B_max, all) tuples as in P1."""
+    return Config(**{"direct_ingest": True, "n_min": 1, "k_min": 1, **changes})

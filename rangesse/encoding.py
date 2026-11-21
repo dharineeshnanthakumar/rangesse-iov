@@ -19,8 +19,9 @@ I1_DUMMY_U = 0xFFFF
 _NODE = struct.Struct(">BQ")
 _TUPLE = struct.Struct(">B16sHq")
 _I1 = struct.Struct(">HQQ")
-# SPEC-QUESTION: 2  vid(8) || ts(8) || a(2) || len(4) || reserved zeros(10)
-_PAYLOAD_HEADER = struct.Struct(">8sqHI10x")
+# SPEC-QUESTION: 2  vid(8) || ts(8) || a(2) || len(4) || then, per P2 §5.3, the ten reserved
+# bytes are seq(8) || zeros(2). A Phase 1 (direct_ingest) record has seq 0.
+_PAYLOAD_HEADER = struct.Struct(">8sqHIQ2x")
 _UINT32 = struct.Struct(">I")
 
 _INT64_MIN = -(1 << 63)
@@ -144,12 +145,13 @@ def decode_i1(data: bytes) -> I1Entry:
 
 @dataclass(frozen=True, slots=True)
 class PayloadPlain:
-    """(vid, ts, a, data), serialised to exactly P bytes before encryption."""
+    """(vid, ts, a, data, seq), serialised to exactly P bytes before encryption."""
 
     vid: bytes
     ts: int
     a: int
     data: bytes
+    seq: int = 0  # P2 §5.3; 0 for a Phase 1 insert
 
 
 def encode_payload(pl: PayloadPlain, p: int) -> bytes:
@@ -160,18 +162,20 @@ def encode_payload(pl: PayloadPlain, p: int) -> bytes:
         raise ValueError("P too small")
     if len(pl.data) > p - PAYLOAD_HEADER_LEN:
         raise ValueError(f"data longer than P - {PAYLOAD_HEADER_LEN} bytes")
-    header = _PAYLOAD_HEADER.pack(pl.vid, pl.ts, pl.a, len(pl.data))
+    if not 0 <= pl.seq < 2**64:
+        raise ValueError("seq must be a uint64")
+    header = _PAYLOAD_HEADER.pack(pl.vid, pl.ts, pl.a, len(pl.data), pl.seq)
     return (header + pl.data).ljust(p, b"\x00")
 
 
 def decode_payload(blob: bytes, p: int) -> PayloadPlain:
     _check_len("payload", blob, p)
-    vid, ts, a, n = _PAYLOAD_HEADER.unpack_from(blob)
-    if any(blob[22:PAYLOAD_HEADER_LEN]):  # reserved bytes after vid, ts, a, len
+    vid, ts, a, n, seq = _PAYLOAD_HEADER.unpack_from(blob)
+    if any(blob[30:PAYLOAD_HEADER_LEN]):  # the two reserved bytes after seq
         raise ValueError("payload reserved bytes not zero")
     end = PAYLOAD_HEADER_LEN + n
     if end > p:
         raise ValueError("payload length field too large")
     if any(blob[end:]):
         raise ValueError("payload padding not zero")
-    return PayloadPlain(vid, ts, a, blob[PAYLOAD_HEADER_LEN:end])
+    return PayloadPlain(vid, ts, a, blob[PAYLOAD_HEADER_LEN:end], seq)

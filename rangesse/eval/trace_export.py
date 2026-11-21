@@ -29,7 +29,7 @@ from typing import Any
 
 import numpy as np
 
-from rangesse.config import Config
+from rangesse.config import Config, phase1
 from rangesse.crypto import MasterKeys
 from rangesse.datagen.speeds import Dataset, generate
 from rangesse.eval import workloads
@@ -308,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skew", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args(argv)
-    cfg = Config(i1_mode=args.i1_mode, route=args.route, rekey_payloads=args.rekey)
+    cfg = phase1(i1_mode=args.i1_mode, route=args.route, rekey_payloads=args.rekey)
     data = generate(args.records, seed=args.seed, skew=args.skew)
     workload = workload_from(args.workload, args.queries, args.seed + 1, cfg.m)
     adversary, truth = run(

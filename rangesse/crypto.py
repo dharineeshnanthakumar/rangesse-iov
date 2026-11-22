@@ -65,6 +65,19 @@ class Rng:
             raise ValueError("seeded RNG refused outside test_mode")
         return cls(random.Random(cfg.rng_seed))  # noqa: S311 - test builds only
 
+    @classmethod
+    def from_seed(cls, seed: bytes | None) -> Rng:
+        """A child RNG: seeded from ``seed`` (test mode only, see child_seed), or the CSPRNG
+        when seed is None."""
+        if seed is None:
+            return cls()
+        return cls(random.Random(seed))  # noqa: S311 - only ever from a seeded test-mode Rng
+
+    def child_seed(self) -> bytes | None:
+        """A seed for a child RNG in another process: drawn from this RNG when it is seeded
+        (so test runs stay reproducible), None for the CSPRNG (the child uses the CSPRNG)."""
+        return self.randbytes(32) if self._seeded is not None else None
+
     @property
     def is_seeded(self) -> bool:
         return self._seeded is not None

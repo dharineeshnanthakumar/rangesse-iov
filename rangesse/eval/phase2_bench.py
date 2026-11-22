@@ -546,6 +546,7 @@ class _Phase2Ingest:
         self.ingest.flush(self.entries[rsu], rsu, uuid.uuid4().bytes, wires)
 
     def close(self) -> None:
+        self.pcs.close()
         self.state.close()
         self.cloud.close()
         _b().remove_run_files(self.folder, self.tag)
@@ -792,8 +793,11 @@ def e8(profile: Profile, seed: int, folder: Path) -> Experiment:
         "the row is the run with the median total of "
         f"{profile.repeats} after {profile.warmup} warm-up. Same definition as E2's "
         "ingest_total, so the two paths and E2 compare directly.",
-        "Build workers run in threads; the scheme's AES, HMAC and HKDF calls are short, so "
-        "the Python interpreter lock limits how much parallel builds can gain.",
+        "Build workers are processes (forkserver); each builds one index's encrypted "
+        "dictionaries from its chunk and derived keys. The main process chooses chunks, seals "
+        "and uploads payloads, uploads dictionaries and commits, one region after another, "
+        "so only the dictionary part runs in parallel; the first build_all with workers > 1 "
+        "also starts the pool.",
         f"Payload header {PAYLOAD_HEADER_LEN} bytes; envelope {envelope.W_ENV} bytes.",
     ]
     exp.summary_columns = SUMMARY_COLUMNS["E8_ingest"]

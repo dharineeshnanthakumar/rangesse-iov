@@ -5,10 +5,13 @@ No HTTP here. Lock order: merge lock, then build lock, then maintenance, then th
 
 from __future__ import annotations
 
+import multiprocessing
 import threading
 import time
+import weakref
 from collections.abc import Callable, Collection, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,7 +27,16 @@ from rangesse.encoding import (
     decode_tuple,
     encode_payload,
 )
-from rangesse.index import IndexMeta, IndexQueryResult, build_index, query_index, upload_index
+from rangesse.index import (
+    BuildJob,
+    BuiltIndex,
+    IndexMeta,
+    IndexQueryResult,
+    build_index,
+    query_index,
+    run_build_job,
+    upload_index,
+)
 from rangesse.pcs import batching
 from rangesse.pcs.batching import RegionTimers
 from rangesse.pcs.state import (
@@ -84,6 +96,16 @@ class MergeResult:
     rekeyed: int
 
 
+@dataclass(frozen=True)
+class _Prepared:
+    """A region whose chunk is closed and payloads uploaded, waiting for its dictionaries."""
+
+    region_id: int
+    kind: str
+    ins_rids: list[bytes]
+    job: BuildJob
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -107,10 +129,12 @@ class PCS:
         self._clock_ms = clock_ms
         self._monotonic = monotonic
         self._merge_lock = threading.Lock()  # one merge at a time
-        # SPEC-QUESTION: 55  one build at a time per region; up to build_workers regions at once
+        # SPEC-QUESTION: 55  one build at a time per region; up to build_workers dictionary
+        # builds at once, in worker processes
         self._region_locks: dict[int, threading.Lock] = {}
         self._region_locks_guard = threading.Lock()
-        self._build_pool = threading.BoundedSemaphore(cfg.build_workers)
+        self._executor: ProcessPoolExecutor | None = None  # build workers, P2 §7.3
+        self._executor_finalizer: weakref.finalize[Any, Any] | None = None
         self._timers = RegionTimers()
         # SPEC-QUESTION: 61  a region's last build is persisted; its Delta survives a restart
         now, now_ms = monotonic(), clock_ms()
@@ -226,72 +250,134 @@ class PCS:
 
         After a failure the closing buffer stays searchable, and the next call retries it.
         """
-        with self._region_lock(region_id), self._build_pool:
-            if region_id in self._state.closing_regions():
-                rows = self._state.close_batch(region_id, 0)
-            else:
-                vids = self._state.staged_vids(region_id)
-                now = self._monotonic()
-                passed = self._timers.delta_passed(region_id, now, self._cfg.delta_s)
-                decision = batching.decide(vids, self._cfg, passed, force)
-                self._state.staging_overflow(region_id, decision.overflow, self._clock_ms())
-                if decision.chunk is None:
-                    return None
-                rows = self._state.close_batch(region_id, decision.chunk)
-            if not rows:
-                return None
-            kind = f"{_BUILD}:{region_id}"
-            self._drop_orphans(kind)  # a failed attempt's upload, never in the manifest
-
-            # SPEC-QUESTION: 5  seal once and persist; a retry re-uploads the same bytes
-            sealed = {r.seq: r.ciphertext for r in rows if r.ciphertext is not None}
-            fresh = [
-                (r.seq, crypto.seal_payload(self._keys.mk_pay, r.rid, r.payload, self._rng))
-                for r in rows
-                if r.op is Op.INS and r.payload is not None and r.ciphertext is None
-            ]
-            if fresh:
-                self._state.store_ciphertexts(fresh)
-            sealed.update(fresh)
-
-            # SPEC-QUESTION: 23  this count and the I2 entry count together reveal the DEL count
-            uploads = [(r.rid, sealed[r.seq]) for r in rows if r.op is Op.INS]
-            if uploads:
-                self._rng.shuffle(uploads)
-                self._store.put_payloads(uploads)
-            crash_point("build:after_payloads")
-
-            tuples = [IndexTuple(r.op, r.rid, r.a, r.ts) for r in rows]
-            built = build_index(tuples, self._keys.mk_idx, self._cfg, self._rng)
-            self._state.add_pending_index(built.meta.index_id, kind)
-            upload_index(self._store, built)
-            crash_point("build:after_index")
-
-            with self._maintenance:
-                ins_rids = [r.rid for r in rows if r.op is Op.INS]
-                # SPEC-QUESTION: 22  payloads deleted while closing go to the GC queue
-                self._state.commit_batch(
-                    built.meta, region_id, ins_rids, self._cfg.immediate_purge, self._clock_ms()
-                )
-            self._timers.built(region_id, self._monotonic())
-            crash_point("build:after_commit")
-        self.collect_garbage()
-        return built.meta
+        built = self._build_regions([region_id], force)
+        return built[0] if built else None
 
     def _build_candidates(self) -> list[int]:
-        closing = self._state.closing_regions()
-        return closing + [r for r in self._state.staging_regions() if r not in closing]
+        return sorted(set(self._state.closing_regions()) | set(self._state.staging_regions()))
 
     def build_all(self, force: bool = False) -> list[IndexMeta]:
-        """One pass of the batching rule over every region, up to build_workers in parallel
-        (P2 §7.3). The scheduler calls this every second; force_batch calls it with force."""
-        regions = self._build_candidates()
-        if len(regions) <= 1 or self._cfg.build_workers == 1:
-            metas = [self.build_region(r, force) for r in regions]
+        """One pass of the batching rule over every region (P2 §7.3), with up to
+        build_workers dictionary builds at once in worker processes. The scheduler calls this
+        every second; force_batch calls it with force."""
+        return self._build_regions(self._build_candidates(), force)
+
+    def _build_regions(self, regions: Sequence[int], force: bool) -> list[IndexMeta]:
+        """Prepare every region in order (main process: chunk, payload sealing and upload),
+        build the dictionaries (inline, or in the worker processes), then upload and commit
+        each index in the same order (main process).
+
+        Every random draw of the main process happens in region order whatever the number
+        of workers, so a seeded test run gives the same bytes with 1 or n workers.
+        """
+        metas: list[IndexMeta] = []
+        with ExitStack() as locks:
+            prepared: list[_Prepared] = []
+            for region_id in sorted(regions):  # SPEC-QUESTION: 55  lock order: region id
+                locks.enter_context(self._region_lock(region_id))
+                prep = self._prepare_build(region_id, force)
+                if prep is not None:
+                    prepared.append(prep)
+            jobs = [p.job for p in prepared]
+            if self._cfg.build_workers > 1 and len(jobs) > 1:
+                results = list(self._build_executor().map(run_build_job, jobs))
+            else:
+                results = [run_build_job(job) for job in jobs]
+            for prep, built in zip(prepared, results, strict=True):
+                metas.append(self._finish_build(prep, built))
+        if metas:
+            self.collect_garbage()
+        return metas
+
+    def _build_executor(self) -> ProcessPoolExecutor:
+        """The worker processes, started on first use. forkserver, not fork: the PCS runs
+        threads (scheduler, HTTP), and forking a threaded process is unsafe."""
+        with self._region_locks_guard:
+            if self._executor is None:
+                self._executor = ProcessPoolExecutor(
+                    max_workers=self._cfg.build_workers,
+                    mp_context=multiprocessing.get_context("forkserver"),
+                )
+                self._executor_finalizer = weakref.finalize(
+                    self, self._executor.shutdown, wait=False, cancel_futures=True
+                )
+            return self._executor
+
+    def close(self) -> None:
+        """Stop the build worker processes, if any were started."""
+        with self._region_locks_guard:
+            if self._executor is not None:
+                self._executor.shutdown(wait=True)
+                self._executor = None
+
+    def _new_job(self, tuples: Sequence[IndexTuple]) -> BuildJob:
+        index_id = self._rng.index_id()
+        keys = crypto.index_keys(self._keys.mk_idx, index_id)
+        return BuildJob(tuple(tuples), index_id, keys, self._cfg, self._rng.child_seed())
+
+    def _prepare_build(self, region_id: int, force: bool) -> _Prepared | None:
+        """7.3 steps 1 to 3 for one region, with its lock held: choose and close the chunk,
+        seal and upload its payloads, and draw the index_id."""
+        if region_id in self._state.closing_regions():
+            rows = self._state.close_batch(region_id, 0)
         else:
-            with ThreadPoolExecutor(max_workers=self._cfg.build_workers) as pool:
-                metas = list(pool.map(lambda r: self.build_region(r, force), regions))
-        return [m for m in metas if m is not None]
+            vids = self._state.staged_vids(region_id)
+            now = self._monotonic()
+            passed = self._timers.delta_passed(region_id, now, self._cfg.delta_s)
+            decision = batching.decide(vids, self._cfg, passed, force)
+            self._state.staging_overflow(region_id, decision.overflow, self._clock_ms())
+            if decision.chunk is None:
+                return None
+            rows = self._state.close_batch(region_id, decision.chunk)
+        if not rows:
+            return None
+        kind = f"{_BUILD}:{region_id}"
+        self._drop_orphans(kind)  # a failed attempt's upload, never in the manifest
+
+        # SPEC-QUESTION: 5  seal once and persist; a retry re-uploads the same bytes
+        sealed = {r.seq: r.ciphertext for r in rows if r.ciphertext is not None}
+        fresh = [
+            (r.seq, crypto.seal_payload(self._keys.mk_pay, r.rid, r.payload, self._rng))
+            for r in rows
+            if r.op is Op.INS and r.payload is not None and r.ciphertext is None
+        ]
+        if fresh:
+            self._state.store_ciphertexts(fresh)
+        sealed.update(fresh)
+
+        # SPEC-QUESTION: 23  this count and the I2 entry count together reveal the DEL count
+        uploads = [(r.rid, sealed[r.seq]) for r in rows if r.op is Op.INS]
+        if uploads:
+            self._rng.shuffle(uploads)
+            self._store.put_payloads(uploads)
+        crash_point("build:after_payloads")
+
+        tuples = [IndexTuple(r.op, r.rid, r.a, r.ts) for r in rows]
+        ins_rids = [r.rid for r in rows if r.op is Op.INS]
+        return _Prepared(region_id, kind, ins_rids, self._new_job(tuples))
+
+    def _finish_build(self, prep: _Prepared, built: BuiltIndex | None) -> IndexMeta:
+        """7.3 steps 4 and 5: upload the dictionaries and commit, in the main process."""
+        job = prep.job
+        while built is None:  # a label collision: a new index_id, built here (6.3)
+            job = self._new_job(job.tuples)
+            built = run_build_job(job)
+        self._state.add_pending_index(built.meta.index_id, prep.kind)
+        upload_index(self._store, built)
+        crash_point("build:after_index")
+
+        with self._maintenance:
+            # SPEC-QUESTION: 22  payloads deleted while closing go to the GC queue
+            self._state.commit_batch(
+                built.meta,
+                prep.region_id,
+                prep.ins_rids,
+                self._cfg.immediate_purge,
+                self._clock_ms(),
+            )
+        self._timers.built(prep.region_id, self._monotonic())
+        crash_point("build:after_commit")
+        return built.meta
 
     def build_batch(self) -> IndexMeta | None:
         """Phase 1 force_batch: build every region whose chunk qualifies, now. Returns the

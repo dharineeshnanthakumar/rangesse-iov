@@ -540,6 +540,7 @@ def main(argv: list[str] | None = None) -> None:
             location.close()
         if fetcher is not None:
             fetcher.close()
+        pcs.close()
         store.close()
         state.close()
 

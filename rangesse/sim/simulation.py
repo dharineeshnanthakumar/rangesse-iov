@@ -301,6 +301,7 @@ class Simulation:
 
     def close(self) -> None:
         self.query.close()
+        self.pcs.close()
         for t in self.traces.values():
             t.close()
         for s in self.rsu_states.values():

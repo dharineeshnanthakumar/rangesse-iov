@@ -6,9 +6,10 @@ regions), the flooding property tests of #47, and parallel builds (#55).
 from __future__ import annotations
 
 import itertools
-import threading
+import os
 import time
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +17,12 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from rangesse import index
 from rangesse.encoding import PayloadPlain, encode_payload
 from rangesse.envelope import AckStatus
-from rangesse.pcs import batching
+from rangesse.index import BuildJob, BuiltIndex
+from rangesse.pcs import batching, core
 from rangesse.pcs.state import NewRecord
-from rangesse.storage.api import PayloadItem
 from rangesse.storage.memory import MemoryStorage
 from tests.p2_helpers import vid_of
 from tests.p2_pcs import Net, RecordingStore, p2_config
@@ -408,34 +410,97 @@ def test_delta_survives_a_restart(tmp_path: Path) -> None:
 # --- SPEC-QUESTION 55: regions build in parallel, up to build_workers --------------------------
 
 
-class SlowStore(MemoryStorage):
-    def __init__(self) -> None:
-        super().__init__()
-        self.active = 0
-        self.peak = 0
-        self._lock = threading.Lock()
+def _slow_job(log: Path, job: BuildJob) -> BuiltIndex | None:
+    """A build job that takes at least 0.4 s and logs which process ran it, and when."""
+    start = time.time()
+    time.sleep(0.4)
+    built = index.run_build_job(job)
+    (log / job.index_id.hex()).write_text(f"{os.getpid()} {start} {time.time()}")
+    return built
 
-    def put_payloads(self, items: Sequence[PayloadItem]) -> None:
-        with self._lock:
-            self.active += 1
-            self.peak = max(self.peak, self.active)
-        time.sleep(0.05)
-        with self._lock:
-            self.active -= 1
-        super().put_payloads(items)
+
+def _peak_overlap(intervals: list[tuple[float, float]]) -> int:
+    events = sorted([(s, 1) for s, _ in intervals] + [(e, -1) for _, e in intervals])
+    peak = active = 0
+    for _, step in events:
+        active += step
+        peak = max(peak, active)
+    return peak
 
 
 @pytest.mark.parametrize("workers", [1, 2, 4])
-def test_parallel_builds(workers: int) -> None:
-    store = SlowStore()
+def test_parallel_builds(workers: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dictionary builds run in up to build_workers worker processes; the main process does
+    the uploads and commits."""
+    monkeypatch.setattr(core, "run_build_job", partial(_slow_job, tmp_path))
+    store = RecordingStore()
     net = Net(n_rsus=4, store=store, n_min=2, k_min=2, b_max=10, build_workers=workers)
     for region in (1, 2, 3, 4):
         stage(net, region, vid_of(1))
         stage(net, region, vid_of(2))
+    store.recording = True
     built = net.pcs.build_all(force=True)
-    assert len(built) == 4 and store.peak == min(workers, 4)
+    assert len(built) == 4
     assert sorted(e.region_id for e in net.state.manifest()) == [1, 2, 3, 4]
+    logs = [p.read_text().split() for p in tmp_path.iterdir()]
+    assert len(logs) == 4
+    pids = {int(pid) for pid, _, _ in logs}
+    if workers == 1:
+        assert pids == {os.getpid()}  # inline, no pool
+    else:
+        assert os.getpid() not in pids and 1 < len(pids) <= workers
+        # forkserver, not fork: the PCS server forks from a process running threads
+        context = net.pcs._build_executor()._mp_context
+        assert context is not None and context.get_start_method() == "forkserver"
+    assert _peak_overlap([(float(s), float(e)) for _, s, e in logs]) == min(workers, 4)
+    # Uploads stay in the main process: all payloads first, then each region's dictionary
+    assert store.calls == ["put_payloads"] * 4 + ["put_dict:I2"] * 4
+    net.pcs.close()
     net.state.close()
+
+
+def _run_seeded(workers: int, i1_mode: str, seed: int = 1234) -> dict[str, Any]:
+    """Three rounds of staging, building and merging over four regions, under a seeded RNG;
+    everything the PCS stored and uploaded."""
+    store = MemoryStorage()
+    net = Net(
+        n_rsus=4, store=store, n_min=2, k_min=2, b_max=6, s=2, build_workers=workers,
+        i1_mode=i1_mode, test_mode=True, rng_seed=seed,
+    )  # fmt: skip
+    for round_ in range(3):
+        for region in (1, 2, 3, 4):
+            for v in range(1 + region % 3):
+                stage(net, region, vid_of(v + 1), n=1 + round_)
+        net.pcs.build_all(force=True)
+        net.pcs.consolidate()
+    with net.state.reader() as db:
+        tables = {
+            name: db.execute(f"SELECT * FROM {name} ORDER BY 1, 2").fetchall()
+            for name in ("manifest", "directory", "buffer")
+        }
+    result = {"payloads": dict(store._payloads), "dicts": dict(store._dicts), **tables}
+    net.pcs.close()
+    net.state.close()
+    return result
+
+
+@pytest.mark.parametrize("i1_mode", ["local", "remote"])
+def test_one_and_four_workers_give_identical_bytes(i1_mode: str) -> None:
+    """Same seed, 1 or 4 build workers: the same index ids, dictionaries, payloads and PCS
+    state, byte for byte."""
+    global _seq
+    _seq = itertools.count(1)
+    one = _run_seeded(1, i1_mode)
+    _seq = itertools.count(1)
+    four = _run_seeded(4, i1_mode)
+    assert one["manifest"] and one["dicts"] and one["payloads"]
+    assert len({k[0] for k in one["dicts"]}) >= 4  # indexes in several regions
+    for key in one:
+        assert one[key] == four[key], key
+    # A different seed gives different bytes, so the comparison above is not vacuous
+    _seq = itertools.count(1)
+    other = _run_seeded(1, i1_mode, 99)
+    assert other["dicts"] != one["dicts"]
 
 
 def test_delta_counts_from_the_last_build_not_the_next_tuple() -> None:

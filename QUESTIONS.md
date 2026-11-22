@@ -372,7 +372,12 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
 
 ### Follow-up tasks (scheduled, not open questions)
 
-- **[Open: follow-up]** **build_workers should use processes, not threads (P2 §7.3).** `PCS.build_all` runs
+- **[Done]** **build_workers should use processes, not threads (P2 §7.3).** `PCS.build_all` ran
   region builds in a `ThreadPoolExecutor`. The GIL serialises the AES, HMAC and HKDF calls each build is made
-  of, so E8 shows no gain from 2, 4 or 8 workers. Move the per-region build to worker processes. To be scheduled
-  before the final E1–E8 rerun. (`rangesse/pcs/core.py` `build_all`, `rangesse/eval/phase2_bench.py` E8)
+  of, so E8 showed no gain from 2, 4 or 8 workers. *Done:* dictionary builds run in a `ProcessPoolExecutor`
+  (forkserver) with build_workers processes. A worker gets the chunk's tuples, the index_id and the derived
+  index keys, never a master key, and returns the encrypted dictionaries. The main process keeps chunk
+  selection, payload sealing and upload, dictionary upload, manifest commits and the region locks, taken
+  in region order. It draws every index_id and, in seeded test mode only, a child seed per build, in
+  region order, so 1 and n workers give the same bytes (test). Without a seed, workers use the OS CSPRNG.
+  (`rangesse/pcs/core.py` `_build_regions`, `rangesse/index.py` `run_build_job`)

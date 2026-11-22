@@ -1,6 +1,7 @@
 """The evaluation harness: the storage model, the instrumentation and a smoke run of --quick."""
 
 import csv
+import itertools
 import json
 import os
 import random
@@ -61,6 +62,10 @@ def test_estimate_runs_nothing(capsys: pytest.CaptureFixture[str]) -> None:
     assert plan["profile"] == "full" and plan["largest E1 directory n"] == 2**20
 
 
+def max_n(rows: list[dict[str, str]]) -> str:
+    return max((r["n"] for r in rows if r["sweep"] == "R"), key=int)
+
+
 def read_rows(path: Path) -> list[dict[str, str]]:
     with open(path, newline="") as fh:
         return list(csv.DictReader(fh))
@@ -90,6 +95,23 @@ def test_quick_profile_smoke(tmp_path: Path) -> None:
     assert {r["i1_mode"] for r in e3} == {"local", "remote"}
     assert {r["route"] for r in e3} == {"all", "scoped"}
     assert all(int(r["samples"]) >= 5 for r in e3)
+    # Every E3 answer is exact; local and remote I1 (and both routes) ran the same sample
+    assert all(r["correct"] == "True" for r in e3)
+    assert all(float(r["mean_true_results"]) > 0 for r in e3)
+    assert all(float(r["median_us_per_result"]) > 0 for r in e3)
+    samples: dict[tuple[str, ...], set[str]] = {}
+    for r in e3:
+        samples.setdefault((r["sweep"], r["n"], r["R"], r["k"]), set()).add(r["query_sample"])
+    assert all(len(s) == 1 for s in samples.values())
+    assert len({next(iter(s)) for s in samples.values()}) > 1
+    # The points ran in a shuffled order, and are listed in a fixed one
+    order = [int(r["run_order"]) for r in e3 if r["sweep"] != "n" or r["n"] != max_n(e3)]
+    assert sorted(set(order)) == list(range(len(set(order)))) and order != sorted(order)
+    ran = [(r["backend"], r["i1_mode"]) for r in sorted(e3, key=lambda r: int(r["run_order"]))]
+    switches = sum(a != b for a, b in itertools.pairwise(ran))
+    assert switches > 3  # in run order, backends and I1 modes interleave (not 4 blocks)
+    keys = [(r["backend"], r["i1_mode"]) for r in e3]
+    assert keys == sorted(keys, key=lambda x: (x[0] != "sqlite", x[1] != "local"))
     e3_meta = json.loads((tmp_path / "E3_query.json").read_text())
     assert e3_meta["workloads"] and all("seed" in w for w in e3_meta["workloads"])
     e4 = read_rows(tmp_path / "E4_fetch.csv")

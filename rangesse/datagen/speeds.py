@@ -157,3 +157,35 @@ def load_csv(path: str | Path, m: int = 256) -> Dataset:
         None,
         {"generator": "csv", "source": str(path), "m": m},
     )
+
+
+def segment_speed(
+    gen: np.random.Generator,
+    road: str,
+    *,
+    m: int = 256,
+    weights: Sequence[float] = (0.45, 0.35, 0.20),
+    limits: Sequence[int] = (80, 100, 120),
+    urban_mean: float = 40.0,
+    urban_sd: float = 12.0,
+    highway_below: float = 3.0,
+    highway_sd: float = 7.0,
+    congestion_sd: float = 6.0,
+) -> int:
+    """One speed for a vehicle on a road segment of type ``road`` (P2 §13.1), from the same
+    mixture as ``generate``: an urban segment is urban traffic or congestion, a highway segment
+    highway traffic or congestion, in the proportions of ``weights``."""
+    if road == "urban":
+        own = weights[0]
+    elif road == "highway":
+        own = weights[1]
+    else:
+        raise ValueError("road must be urban or highway")
+    jam = gen.random() < weights[2] / (own + weights[2])
+    if jam:
+        speed = abs(gen.normal(0.0, congestion_sd))
+    elif road == "urban":
+        speed = gen.normal(urban_mean, urban_sd)
+    else:
+        speed = gen.normal(float(gen.choice(np.asarray(limits))) - highway_below, highway_sd)
+    return int(np.clip(np.rint(speed), 0, m - 1))

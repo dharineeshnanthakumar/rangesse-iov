@@ -1,0 +1,89 @@
+
+==============================================================================
+1. A grid of RSUs, vehicles driving through it
+==============================================================================
+3 x 3 RSUs, 500 m apart, coverage 300 m; row 0 is a highway, the rest urban.
+  RSU 1: (12.97160, 77.59460), region 1
+  RSU 2: (12.97160, 77.59921), region 2
+  RSU 3: (12.97160, 77.60382), region 3
+  RSU 4: (12.97609, 77.59460), region 4
+  RSU 5: (12.97609, 77.59921), region 5
+  RSU 6: (12.97609, 77.60382), region 6
+  RSU 7: (12.98058, 77.59460), region 7
+  RSU 8: (12.98058, 77.59921), region 8
+  RSU 9: (12.98058, 77.60382), region 9
+12 vehicles report every 5 s to the nearest RSU in coverage; speeds come from the Phase 1 mixture per road type.
+RSU 9 is faulty: it also forwards, as its own, what vehicles submit to RSU 8.
+
+After 240 simulated seconds: 576 reports.
+First copy sent to:  RSU 1: 24, RSU 2: 47, RSU 3: 29, RSU 4: 111, RSU 5: 113, RSU 6: 27, RSU 7: 89, RSU 8: 103, RSU 9: 33
+RSUs each vehicle used: S0000000: 2, S0000001: 4, S0000002: 2, S0000003: 4, S0000004: 2, S0000005: 5, S0000006: 3, S0000007: 2, S0000008: 6, S0000009: 5, S0000010: 3, S0000011: 5
+
+==============================================================================
+2. Per-region batching (n_min = 8 tuples, k_min = 3 vehicles)
+==============================================================================
+  region 1: 1 indexes on the cloud; staging 14 tuples from 2 vehicles
+  region 2: 2 indexes on the cloud; staging 12 tuples from 3 vehicles
+  region 3: 0 indexes on the cloud; staging 29 tuples from 2 vehicles
+  region 4: 2 indexes on the cloud; staging 16 tuples from 2 vehicles
+  region 5: 2 indexes on the cloud; staging 32 tuples from 2 vehicles
+  region 6: 1 indexes on the cloud; staging 13 tuples from 1 vehicles
+  region 7: 1 indexes on the cloud; staging 7 tuples from 4 vehicles
+  region 8: 2 indexes on the cloud; staging 0 tuples from 0 vehicles
+  region 9: 1 indexes on the cloud; staging 12 tuples from 2 vehicles
+Index sizes: [10, 14, 14, 14, 16, 21, 21, 23, 65, 72, 82, 89]. None is below n_min; merges stay within a region.
+
+==============================================================================
+3. A location query near RSU 5, window reaching the present
+==============================================================================
+Point (12.97609, 77.59921), r = 300 m, speeds 0 to 255, t2 = now. S = RSUs within r + coverage: [2, 4, 5, 6, 8].
+fetch_unsent sent to RSUs [2, 4, 5, 6, 8]; incomplete: []; as_of = 1800000247000.
+411 rows: index: 328, PCS staging: 73, RSU buffer: 10
+  vid        ts (s)  speed  rsu_id  source
+  S0000007      240      7       2  PCS staging
+  S0000008      240     11       2  PCS staging
+  S0000000      242      3       5  RSU buffer
+  S0000004      242      1       5  RSU buffer
+  S0000009      242      1       2  RSU buffer
+  S0000010      244      7       8  RSU buffer
+  S0000003      245      1       8  RSU buffer
+  S0000007      245      7       2  RSU buffer
+  S0000008      245     11       2  RSU buffer
+  S0000000      247      3       5  RSU buffer
+  S0000004      247      1       5  RSU buffer
+  S0000009      247      1       2  RSU buffer
+
+==============================================================================
+4. The same query, window ending before now - L
+==============================================================================
+t2 = as_of - L - 1 ms (L = 40 s): fetch_unsent sent to []; 345 rows, none from an RSU buffer.
+
+==============================================================================
+5. What RSU 5 and the cloud saw of the query in step 3
+==============================================================================
+  RSU 5 trace                   | cloud trace
+  ------------------------------+---------------------------------------------
+  fetch_unsent (t = 247 s)      | search I2 index 647a0b86 -> 16 entries  (region 6)
+    4 envelopes, 4928 bytes     | search I2 index b5119083 -> 32 entries  (region 4)
+    as 4 digests only           | search I2 index 140d1881 -> 128 entries  (region 4)
+                                | search I2 index 1539f877 -> 16 entries  (region 5)
+                                | search I2 index 318d9885 -> 128 entries  (region 5)
+                                | search I2 index 84ad6467 -> 32 entries  (region 2)
+                                | search I2 index 0cb6fef9 -> 128 entries  (region 8)
+                                | search I2 index a35fe033 -> 16 entries  (region 2)
+                                | search I2 index 9fe444d4 -> 16 entries  (region 8)
+                                | get_payloads: 328 rids
+The cloud searched only indexes of regions [2, 4, 5, 6, 8]: those of S = [2, 4, 5, 6, 8].
+RSU trace fields: ['acks', 'attempt', 'bytes', 'count', 'digests', 'event', 'flush_id', 'found', 'session', 'status', 'time']. No vid, speed, ts or handle: the RSU sees envelopes only as digests and sizes.
+The cloud sees index ids, tokens and rids, never a location, a vid or an rsu_id; it learns only which regions' indexes a query touches.
+
+==============================================================================
+6. The faulty RSU 9
+==============================================================================
+127 RSU_MISMATCH alarms, all naming the forwarding RSU [9]. Example: envelope names RSU 8.
+Each forwarded envelope was refused with a dummy ack, so the faulty RSU cannot tell which of its envelopes were refused; the real copies, through RSU 8, were ingested.
+After draining: 738 of 738 reports ingested; lost: 0.
+Other alarms: none.
+A query over the whole grid returns 738 rows, one per report.
+
+Saved to demo/demo_phase2_output.txt; traces in demo/phase2/.

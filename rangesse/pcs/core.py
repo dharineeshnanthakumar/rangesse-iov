@@ -81,7 +81,6 @@ class MergeResult:
     new: IndexMeta | None  # None when nothing survived
     cancelled: int  # INS and DEL pairs dropped; their payloads are purged
     rekeyed: int
-    deferred: bool = False  # not merged: the result would break n_min / k_min (#59)
 
 
 def _now_ms() -> int:
@@ -112,8 +111,12 @@ class PCS:
         self._region_locks_guard = threading.Lock()
         self._build_pool = threading.BoundedSemaphore(cfg.build_workers)
         self._timers = RegionTimers()
+        # SPEC-QUESTION: 61  a region's last build is persisted; its Delta survives a restart
+        now, now_ms = monotonic(), clock_ms()
+        for region, built_ms in state.last_builds().items():
+            self._timers.built(region, now - max(0, now_ms - built_ms) / 1000)
         for region in state.staging_regions():
-            self._timers.staged(region, monotonic())
+            self._timers.staged(region, now)
         # SPEC-QUESTION: 9  deletes, build commits and whole merges share this lock
         self._maintenance: threading.RLock = threading.RLock()
         self._gc_lock = threading.Lock()
@@ -266,7 +269,9 @@ class PCS:
             with self._maintenance:
                 ins_rids = [r.rid for r in rows if r.op is Op.INS]
                 # SPEC-QUESTION: 22  payloads deleted while closing go to the GC queue
-                self._state.commit_batch(built.meta, region_id, ins_rids, self._cfg.immediate_purge)
+                self._state.commit_batch(
+                    built.meta, region_id, ins_rids, self._cfg.immediate_purge, self._clock_ms()
+                )
             self._timers.built(region_id, self._monotonic())
             crash_point("build:after_commit")
         self.collect_garbage()
@@ -309,23 +314,16 @@ class PCS:
                 self.collect_garbage()
 
     def _pick_merge(self) -> tuple[int, list[bytes]] | None:
-        """s indexes of one region at one level (P2 §7.4: merges never mix regions). A level
-        whose merge was deferred (SPEC-QUESTION 59) waits for another index, then merges all
-        of its indexes together."""
+        """s indexes of one region at one level (P2 §7.4: merges never mix regions)."""
         groups: dict[tuple[int, int], list[bytes]] = {}
         for entry in self._state.manifest():  # oldest first
             groups.setdefault((entry.level, entry.region_id), []).append(entry.meta.index_id)
-        blocked = self._state.merge_blocks()
         for level, region in sorted(groups):
             ids = groups[(level, region)]
-            if len(ids) < self._cfg.s:
-                continue
-            held = blocked.get((region, level))
-            if held is not None and len(ids) <= held:
-                continue
-            old_ids = ids if held is not None else ids[: self._cfg.s]
-            self._state.start_merge(level, old_ids)
-            return level, old_ids
+            if len(ids) >= self._cfg.s:
+                old_ids = ids[: self._cfg.s]
+                self._state.start_merge(level, old_ids)
+                return level, old_ids
         return None
 
     def _merge(self, level: int, old_ids: Sequence[bytes]) -> MergeResult:
@@ -348,31 +346,37 @@ class PCS:
             dels = {rid: t for (op, rid), t in tuples.items() if op is Op.DEL}
             entries = self._state.directory_entries([*ins, *dels])
 
-            # Step 3: cancel INS and DEL pairs
-            cancelled = ins.keys() & dels.keys()
-            kept_ins = [t for rid, t in ins.items() if rid not in cancelled]
-            for t in kept_ins:
-                if t.rid not in entries:
+            for rid in ins:
+                if rid not in entries:
                     raise RuntimeError("an indexed record has no directory entry")
-            # Step 4: keep a DEL only while its INS, elsewhere, is still DELETE_PENDING
-            kept_dels = [
-                t
-                for rid, t in dels.items()
-                if rid not in cancelled
-                and rid in entries
-                and entries[rid].state is RecordState.DELETE_PENDING
-            ]
 
-            # P2 §7.3 invariant: the merged index must qualify too, or nothing is merged
-            # SPEC-QUESTION: 59
-            survivor_vids = [entries[t.rid].vid for t in kept_ins] + [
-                entries[t.rid].vid for t in kept_dels
-            ]
-            if survivor_vids and not batching.qualifies(
+            def survivors_of(cancelled: set[bytes]) -> tuple[list[IndexTuple], list[IndexTuple]]:
+                """Steps 3 and 4 for a given cancel set: the INS kept, and each DEL kept
+                while its record is still DELETE_PENDING."""
+                kept_ins = [t for rid, t in ins.items() if rid not in cancelled]
+                kept_dels = [
+                    t
+                    for rid, t in dels.items()
+                    if rid not in cancelled
+                    and rid in entries
+                    and entries[rid].state is RecordState.DELETE_PENDING
+                ]
+                return kept_ins, kept_dels
+
+            # Step 3: cancel INS and DEL pairs
+            cancelled = set(ins.keys() & dels.keys())
+            kept_ins, kept_dels = survivors_of(cancelled)
+            # SPEC-QUESTION: 59  cancellation is optional (P2 §7.4): if the survivors would not
+            # qualify, cancel nothing, so the merged index still qualifies and the merge looks
+            # like any other. Delete-wins hides the kept pairs. Nothing surviving at all is the
+            # Phase 1 case of P1 7.5 step 6: no index, so nothing on the cloud to qualify.
+            survivors = kept_ins + kept_dels
+            survivor_vids = [entries[t.rid].vid for t in survivors]
+            if survivors and not batching.qualifies(
                 survivor_vids, self._cfg.n_min, self._cfg.k_min
             ):
-                self._state.block_merge(region_id, level, len(old_ids), self._clock_ms())
-                return MergeResult(level, tuple(old_ids), None, 0, 0, deferred=True)
+                cancelled = set()
+                kept_ins, kept_dels = survivors_of(cancelled)
 
             # Step 5: rekey LIVE records; DELETE_PENDING ones keep the rid their tombstone has
             # SPEC-QUESTION: 26  which payloads are fetched here shows the CS which are pending
@@ -407,7 +411,6 @@ class PCS:
                 [*cancelled, *renames, *unused],
                 region_id,
             )
-            self._state.unblock_merge(region_id, level)
         crash_point("merge:after_commit")
         return MergeResult(level, tuple(old_ids), meta, len(cancelled), len(renames))
 

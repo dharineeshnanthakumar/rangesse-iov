@@ -161,11 +161,9 @@ CREATE TABLE IF NOT EXISTS flush_log (
 CREATE TABLE IF NOT EXISTS staging_alarm (
     region_id INTEGER PRIMARY KEY
 );
-CREATE TABLE IF NOT EXISTS merge_blocked (
-    region_id INTEGER NOT NULL,
-    level INTEGER NOT NULL,
-    n_indexes INTEGER NOT NULL,
-    PRIMARY KEY (region_id, level)
+CREATE TABLE IF NOT EXISTS region_build (
+    region_id INTEGER PRIMARY KEY,
+    last_build_ms INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS gc_queue (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -530,6 +528,12 @@ class PCSState:
             )
             return rows
 
+    def last_builds(self) -> dict[int, int]:
+        """region_id -> wall-clock ms of its last build (SPEC-QUESTION 61)."""
+        with self._lock:
+            rows = self._conn.execute("SELECT region_id, last_build_ms FROM region_build")
+            return {int(r[0]): int(r[1]) for r in rows.fetchall()}
+
     def closing_regions(self) -> list[int]:
         """Regions with a closing buffer, left by an interrupted build."""
         with self._lock:
@@ -566,7 +570,12 @@ class PCSState:
             )
 
     def commit_batch(
-        self, meta: IndexMeta, region_id: int, ins_rids: Sequence[bytes], purge_deleted: bool
+        self,
+        meta: IndexMeta,
+        region_id: int,
+        ins_rids: Sequence[bytes],
+        purge_deleted: bool,
+        built_at_ms: int | None = None,
     ) -> None:
         """Manifest entry, directory locations, drop closing buffer: one transaction (7.3 5-6).
 
@@ -595,6 +604,11 @@ class PCSState:
                 [(location, rid) for rid in ins_rids],
             )
             db.execute("DELETE FROM buffer WHERE slot = ? AND region_id = ?", (CLOSING, region_id))
+            if built_at_ms is not None:  # SPEC-QUESTION: 61  Delta survives a restart
+                db.execute(
+                    "INSERT OR REPLACE INTO region_build (region_id, last_build_ms) VALUES (?, ?)",
+                    (region_id, built_at_ms),
+                )
             if purge_deleted:
                 pending = db.execute(
                     "SELECT rid FROM directory WHERE location = ? AND state = ?",
@@ -638,12 +652,6 @@ class PCSState:
                 f"SELECT {_MANIFEST_COLUMNS} FROM manifest ORDER BY seq"  # noqa: S608
             ).fetchall()
         return tuple(_manifest_entry(r) for r in rows)
-
-    def abandon_merge(self) -> None:
-        """Drop the merge in progress without committing it (P2 §7.3 invariant)."""
-        with self._tx() as db:
-            db.execute("DELETE FROM merge_job")
-            db.execute("DELETE FROM merge_rekey")
 
     def merge_job(self) -> tuple[int, list[bytes]] | None:
         """The merge in progress: its level and the index_ids being merged."""
@@ -852,35 +860,6 @@ class PCSState:
             db.execute("INSERT INTO staging_alarm (region_id) VALUES (?)", (region_id,))
             self.add_alarm_in(db, time_ms, "STAGING_OVERFLOW", region_id=region_id)
             return True
-
-    # --- Merges that would break the n_min / k_min invariant (SPEC-QUESTION 59) ---------
-
-    def merge_blocks(self) -> dict[tuple[int, int], int]:
-        """(region_id, level) -> number of indexes at that level when its merge was deferred."""
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT region_id, level, n_indexes FROM merge_blocked"
-            ).fetchall()
-        return {(r[0], r[1]): r[2] for r in rows}
-
-    def block_merge(self, region_id: int, level: int, n_indexes: int, time_ms: int) -> None:
-        with self._tx() as db:
-            db.execute("DELETE FROM merge_job")
-            db.execute("DELETE FROM merge_rekey")
-            db.execute(
-                "INSERT OR REPLACE INTO merge_blocked (region_id, level, n_indexes) "
-                "VALUES (?, ?, ?)",
-                (region_id, level, n_indexes),
-            )
-            self.add_alarm_in(
-                db, time_ms, "MERGE_DEFERRED", region_id=region_id, detail=f"level {level}"
-            )
-
-    def unblock_merge(self, region_id: int, level: int) -> None:
-        with self._tx() as db:
-            db.execute(
-                "DELETE FROM merge_blocked WHERE region_id = ? AND level = ?", (region_id, level)
-            )
 
     # --- Stats ------------------------------------------------------------------------
 

@@ -60,12 +60,12 @@ def decide(vids: Sequence[bytes], cfg: Config, delta_passed: bool, force: bool) 
 
 
 class RegionTimers:
-    """When each region last built, or first staged a tuple (monotonic seconds, in memory).
+    """When each region last built, or first staged a tuple (monotonic seconds).
 
-    SPEC-QUESTION: 61
-
-    After a restart nothing is known, so a region's clock starts when it is first seen
-    again: the first build after a restart can come up to Delta later, never earlier.
+    SPEC-QUESTION: 61  The PCS persists each region's last build and seeds these timers from
+    it at startup, so Delta since the last build survives a restart. The first-staged time of
+    a region that never built is kept in memory only: after a restart it starts again, so
+    such a region's first build can come up to Delta late, never early.
     """
 
     def __init__(self) -> None:

@@ -20,11 +20,11 @@ from rangesse.encoding import PayloadPlain, encode_payload
 from rangesse.envelope import AckStatus
 from rangesse.pcs import batching
 from rangesse.pcs.state import NewRecord
-from rangesse.storage.api import PayloadItem
+from rangesse.storage.api import DictName, Pair, PayloadItem
 from rangesse.storage.memory import MemoryStorage
 from tests.p2_helpers import vid_of
 from tests.p2_pcs import Net, p2_config
-from tests.pcs_helpers import NOW, index_tuples
+from tests.pcs_helpers import NOW, check_cs_matches_state, index_tuples
 
 MODES = [(m, r) for m in ("local", "remote") for r in ("all", "scoped")]
 _seq = itertools.count(1)
@@ -295,33 +295,150 @@ def test_a_merge_across_regions_is_refused() -> None:
     net.state.close()
 
 
-# --- SPEC-QUESTION 59: a merge that would break the invariant is deferred -------------------------
+# --- SPEC-QUESTION 59: cancellation is optional (P2 §7.4) --------------------------------------
 
 
-def test_merge_deferred_until_it_qualifies(modes: dict[str, Any]) -> None:
-    net = Net(n_min=4, k_min=2, b_max=4, s=2, **modes)
+class RecordingStore(MemoryStorage):
+    """Records the names of the storage calls made while ``recording`` is on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.recording = False
+        self.calls: list[str] = []
+
+    def _note(self, name: str) -> None:
+        if self.recording:
+            self.calls.append(name)
+
+    def put_payloads(self, items: Sequence[PayloadItem]) -> None:
+        self._note("put_payloads")
+        super().put_payloads(items)
+
+    def get_payloads(self, rids: Sequence[bytes]) -> list[tuple[bytes, bytes | None]]:
+        self._note("get_payloads")
+        return super().get_payloads(rids)
+
+    def delete_payloads(self, rids: Sequence[bytes]) -> None:
+        self._note("delete_payloads")
+        super().delete_payloads(rids)
+
+    def put_dict(self, index_id: bytes, name: DictName, entries: Sequence[Pair]) -> None:
+        self._note(f"put_dict:{name}")
+        super().put_dict(index_id, name, entries)
+
+    def dump_dict(self, index_id: bytes, name: DictName) -> list[Pair]:
+        self._note(f"dump_dict:{name}")
+        return super().dump_dict(index_id, name)
+
+    def delete_index(self, index_id: bytes) -> None:
+        self._note("delete_index")
+        super().delete_index(index_id)
+
+
+def merge_calls(store: RecordingStore, net: Net) -> list[str]:
+    store.recording, store.calls = True, []
+    net.pcs.consolidate()
+    net.pcs.collect_garbage()
+    store.recording = False
+    return store.calls
+
+
+def _pairs_scenario(modes: dict[str, Any]) -> tuple[Net, RecordingStore, list[bytes], list[Any]]:
+    """Region 1 gets index A (4 INS from a and b), then index B (3 tombstones of A's
+    records and 1 INS from c). Merging A and B with cancellation would leave 2 tuples."""
+    store = RecordingStore()
+    net = Net(store=store, n_min=4, k_min=2, b_max=4, s=2, **modes)
     a, b, c = net.vehicle(1), net.vehicle(2), net.vehicle(3)
-    hs = [net.record(x, 1).handle for x in (a, b, a, b)]
-    assert net.pcs.build_batch() is not None  # index 1: 4 INS from a, b
+    hs = [net.record(x, 1, data=bytes([i])).handle for i, x in enumerate((a, b, a, b))]
+    assert net.pcs.build_batch() is not None
     for x, h in ((a, hs[0]), (b, hs[1]), (a, hs[2])):
         assert net.delete(x, h, 1).status is AckStatus.DELETED
-    net.record(c, 1)
-    assert net.pcs.build_batch() is not None  # index 2: 3 DEL + 1 INS from a, b, c
-    net.check_invariant()
-    # Merging them would leave 2 INS (b's and c's): fewer than n_min
-    (result,) = net.pcs.consolidate()
-    assert result.deferred and result.new is None
-    assert net.alarms() == ["MERGE_DEFERRED"] and len(net.state.manifest()) == 2
-    assert net.pcs.consolidate() == []  # not retried until the level gains an index
-    net.check_invariant()
-    for x in (a, b, a, b):
-        net.record(x, 1)
+    net.record(c, 1, data=b"c")
     assert net.pcs.build_batch() is not None
-    (merged,) = net.pcs.consolidate()  # now all three merge together
-    assert not merged.deferred and merged.new is not None and len(merged.old_ids) == 3
-    assert merged.new.n == 6
+    return net, store, hs, [a, b, c]
+
+
+def test_merge_keeps_pairs_when_cancelling_would_break_the_thresholds(
+    modes: dict[str, Any],
+) -> None:
+    net, store, hs, _ = _pairs_scenario(modes)
+    deleted_rids = {net.state.by_handle(h).rid for h in hs[:3]}  # type: ignore[union-attr]
+    (result,) = net.pcs.consolidate()
+    net.pcs.collect_garbage()
+    assert result.new is not None and result.cancelled == 0
+    assert result.new.n == 8  # 4 INS + 3 DEL + 1 INS: nothing removed
     net.check_invariant()
-    assert len(net.pcs.query(0, 15)) == 6
+    # Delete-wins still hides the deleted records
+    assert sorted(r.data for r in net.pcs.query(0, 15)) == [b"\x03", b"c"]
+    # Nothing purged: their payloads stay on the cloud, their records stay DELETE_PENDING
+    assert deleted_rids <= set(store._payloads)
+    for h in hs[:3]:
+        entry = net.state.by_handle(h)
+        assert entry is not None and entry.location == result.new.index_id.hex()
+    assert net.alarms() == []
+    net.state.close()
+
+
+def test_a_later_merge_that_can_cancel_does(modes: dict[str, Any]) -> None:
+    net, store, hs, vs = _pairs_scenario(modes)
+    deleted_rids = {net.state.by_handle(h).rid for h in hs[:3]}  # type: ignore[union-attr]
+    net.pcs.consolidate()  # level 1: keeps the pairs
+    for _ in range(2):  # two more qualifying level-0 indexes, merged to level 1
+        for x in (vs[0], vs[1], vs[2], vs[0]):
+            net.record(x, 1, data=b"more")
+        assert net.pcs.build_batch() is not None
+    results = net.pcs.consolidate()  # level 0 -> 1, then level 1 -> 2
+    net.pcs.collect_garbage()
+    assert [r.level for r in results] == [0, 1]
+    assert results[0].cancelled == 0 and results[1].cancelled == 3
+    assert not deleted_rids & set(store._payloads)  # purged
+    for h in hs[:3]:
+        assert net.state.by_handle(h) is None  # left the directory with the cancel
+    assert sorted(r.data for r in net.pcs.query(0, 15)).count(b"more") == 8
+    net.check_invariant()
+    check_cs_matches_state(net.pcs, store)
+    net.state.close()
+
+
+def test_a_merge_that_keeps_pairs_looks_like_any_other_merge(modes: dict[str, Any]) -> None:
+    net, store, _, _ = _pairs_scenario(modes)
+    keeping = merge_calls(store, net)
+    net.state.close()
+    # A merge of two indexes with no deletes at all
+    plain_store = RecordingStore()
+    plain = Net(store=plain_store, n_min=4, k_min=2, b_max=4, s=2, **modes)
+    vs = [plain.vehicle(i) for i in range(3)]
+    for _ in range(2):
+        for x in (vs[0], vs[1], vs[0], vs[2]):
+            plain.record(x, 1)
+        assert plain.pcs.build_batch() is not None
+    ordinary = merge_calls(plain_store, plain)
+    plain.state.close()
+    # Download, then upload, then the old indexes go; no purge in either
+    assert keeping == ordinary
+    assert keeping[:2] == ["dump_dict:I2", "dump_dict:I2"]
+    assert "delete_payloads" not in keeping
+    assert keeping.count("delete_index") == 2
+
+
+def test_delta_survives_a_restart(tmp_path: Path) -> None:
+    """SPEC-QUESTION 61: the last-build time is persisted."""
+    net = Net(tmp_path / "pcs.sqlite", n_min=2, k_min=2, b_max=100, delta_s=60)
+    stage(net, 1, vid_of(1))
+    stage(net, 1, vid_of(2))
+    net.clock.now += 60
+    assert len(net.pcs.build_all()) == 1
+    net.clock.now += 50
+    net.now_ms += 50_000
+    net.restart()
+    stage(net, 1, vid_of(1))
+    stage(net, 1, vid_of(2))
+    net.clock.now += 9
+    net.now_ms += 9_000
+    assert net.pcs.build_all() == []  # 59 s since the build
+    net.clock.now += 1
+    net.now_ms += 1_000
+    assert len(net.pcs.build_all()) == 1  # 60 s since the build, 10 s since the restart
     net.state.close()
 
 

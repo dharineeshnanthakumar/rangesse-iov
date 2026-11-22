@@ -1,6 +1,6 @@
 # Evaluation results
 
-Profile `full`, 5 timed repeats after 1 warm-up per timed point; median and p95. Wall-clock run time 646.1 min.
+Profile `full`, 5 timed repeats after 1 warm-up per timed point; median and p95. Wall-clock run time 667.5 min.
 Python 3.13.13, 11th Gen Intel(R) Core(TM) i5-11320H @ 3.20GHz (8 logical CPUs), SQLite 3.47.2, databases on btrfs. Git commit: 76b7a0502b8bb4d3549828fbacaad52a2b56a40c.
 Each experiment's CSV and JSON metadata (configs, seeds, workloads) are alongside.
 
@@ -260,3 +260,90 @@ no suspend), and finished at 09:10. It was active for about 2 h 20 min.
 - Delta rows: records arrive at 20.0 per second for 3600 s of simulated time; every Delta the PCS builds a batch and consolidates (s = 4).
 - Rekey rows: 8 batches of 4096 records, merged with s = 2.
 - Local vs remote I1 and route all vs scoped: see E3.
+
+## E6_freshness: Freshness vs T; staging memory vs traffic; first index
+
+| part | T_s | mode | median_age_s | p95_age_s | vehicles | records_per_s | mean_staging_tuples_per_region | max_staging_kb_per_region | max_rsu_buffer_kb | n_min | k_min | class | median_first_index_s | never_indexed |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| freshness | 1 | rsu_reads | 2.0 | 4.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 1 | pcs_only | 2.0 | 4.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 2 | rsu_reads | 2.0 | 4.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 2 | pcs_only | 2.0 | 5.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 5 | rsu_reads | 2.0 | 4.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 5 | pcs_only | 4.0 | 7.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 10 | rsu_reads | 2.0 | 4.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 10 | pcs_only | 6.0 | 12.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 20 | rsu_reads | 2.0 | 4.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 20 | pcs_only | 12.0 | 21.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 40 | rsu_reads | 2.0 | 4.0 |  |  |  |  |  |  |  |  |  |  |
+| freshness | 40 | pcs_only | 23.0 | 40.0 |  |  |  |  |  |  |  |  |  |  |
+| staging |  |  |  |  | 10 | 2.0 | 23.9 | 128.3 | 7.2 |  |  |  |  |  |
+| staging |  |  |  |  | 20 | 4.0 | 12.4 | 105.7 | 8.4 |  |  |  |  |  |
+| staging |  |  |  |  | 40 | 8.0 | 10.7 | 53.4 | 14.4 |  |  |  |  |  |
+| staging |  |  |  |  | 80 | 16.0 | 18.0 | 85.2 | 26.5 |  |  |  |  |  |
+| first_index |  |  |  |  |  |  |  |  |  | 4 | 2 | quiet | 40.0 | 0 |
+| first_index |  |  |  |  |  |  |  |  |  | 4 | 2 | busy | 40.0 | 0 |
+| first_index |  |  |  |  |  |  |  |  |  | 16 | 3 | quiet | 40.0 | 0 |
+| first_index |  |  |  |  |  |  |  |  |  | 16 | 3 | busy | 40.0 | 0 |
+| first_index |  |  |  |  |  |  |  |  |  | 64 | 5 | quiet | 170.0 | 0 |
+| first_index |  |  |  |  |  |  |  |  |  | 64 | 5 | busy | 80.0 | 0 |
+| first_index |  |  |  |  |  |  |  |  |  | 256 | 10 | quiet | 530.0 | 0 |
+| first_index |  |  |  |  |  |  |  |  |  | 256 | 10 | busy | 315.0 | 0 |
+
+- 3 x 3 grid, 30 vehicles reporting every 5 s, 1800 simulated seconds; Delta 30 s, A 30 s.
+- Freshness is measured per vehicle (its newest visible record), since across a whole fleet some vehicle has always just reported. With RSU reads a vehicle's newest record is visible as soon as an RSU holds it; without them it waits for the next flush (T).
+
+## E7_location: Location query cost vs r, against direct_ingest filtered to S
+
+| mode | window | r_m | mean_rsus_in_s | mean_regions | mean_indexes_searched | mean_searches | mean_entries_returned | mean_payloads_fetched | mean_rows_returned | mean_true_results | all_correct | median_ms | p95_ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| location | past | 100 | 1.9 | 1.9 | 2.5 | 2.5 | 63.1 | 55.8 | 36.9 | 36.9 | True | 2.585 | 9.293 |
+| direct_ingest | past | 100 | 1.9 | 1.9 | 3.1 | 3.1 | 1437.2 | 1437.2 | 36.9 | 36.9 | True | 11.005 | 201.414 |
+| location | present | 100 | 1.9 | 1.9 | 2.5 | 2.5 | 63.1 | 55.8 | 37.1 | 37.1 | True | 2.681 | 9.434 |
+| direct_ingest | present | 100 | 1.9 | 1.9 | 3.1 | 3.1 | 1437.2 | 1437.2 | 37.1 | 37.1 | True | 10.016 | 241.034 |
+| location | past | 250 | 3.6 | 3.6 | 6.0 | 6.0 | 171.1 | 149.7 | 97.7 | 97.7 | True | 3.377 | 33.881 |
+| direct_ingest | past | 250 | 3.6 | 3.6 | 3.1 | 3.1 | 1437.2 | 1437.2 | 97.7 | 97.7 | True | 11.932 | 199.685 |
+| location | present | 250 | 3.6 | 3.6 | 6.0 | 6.0 | 171.1 | 149.7 | 98.7 | 98.7 | True | 3.654 | 33.233 |
+| direct_ingest | present | 250 | 3.6 | 3.6 | 3.1 | 3.1 | 1437.2 | 1437.2 | 98.7 | 98.7 | True | 10.82 | 200.681 |
+| location | past | 500 | 6.8 | 6.8 | 10.2 | 10.2 | 281.2 | 249.1 | 155.3 | 155.3 | True | 4.824 | 55.504 |
+| direct_ingest | past | 500 | 6.8 | 6.8 | 3.1 | 3.1 | 1437.2 | 1437.2 | 155.3 | 155.3 | True | 10.694 | 342.754 |
+| location | present | 500 | 6.8 | 6.8 | 10.2 | 10.2 | 281.2 | 249.1 | 157.7 | 157.7 | True | 5.883 | 58.125 |
+| direct_ingest | present | 500 | 6.8 | 6.8 | 3.1 | 3.1 | 1437.2 | 1437.2 | 157.7 | 157.7 | True | 11.165 | 241.377 |
+| location | past | 1000 | 14.9 | 14.9 | 19.1 | 19.1 | 622.9 | 551.0 | 330.4 | 330.4 | True | 9.879 | 134.248 |
+| direct_ingest | past | 1000 | 14.9 | 14.9 | 3.1 | 3.1 | 1437.2 | 1437.2 | 330.4 | 330.4 | True | 12.413 | 205.308 |
+| location | present | 1000 | 14.9 | 14.9 | 19.1 | 19.1 | 622.9 | 551.0 | 335.6 | 335.6 | True | 9.256 | 124.851 |
+| direct_ingest | present | 1000 | 14.9 | 14.9 | 3.1 | 3.1 | 1437.2 | 1437.2 | 335.6 | 335.6 | True | 12.434 | 333.442 |
+| location | past | 1500 | 23.1 | 23.1 | 30.8 | 30.8 | 1024.4 | 918.5 | 554.0 | 554.0 | True | 13.436 | 228.763 |
+| direct_ingest | past | 1500 | 23.1 | 23.1 | 3.1 | 3.1 | 1437.2 | 1437.2 | 554.0 | 554.0 | True | 11.855 | 205.271 |
+| location | present | 1500 | 23.1 | 23.1 | 30.8 | 30.8 | 1024.4 | 918.5 | 562.9 | 562.9 | True | 18.278 | 198.822 |
+| direct_ingest | present | 1500 | 23.1 | 23.1 | 3.1 | 3.1 | 1437.2 | 1437.2 | 562.9 | 562.9 | True | 12.61 | 205.299 |
+| location | past | 2000 | 30.7 | 30.7 | 43.8 | 43.8 | 1661.8 | 1447.5 | 871.3 | 871.3 | True | 18.163 | 335.005 |
+| direct_ingest | past | 2000 | 30.7 | 30.7 | 3.1 | 3.1 | 1437.2 | 1437.2 | 871.3 | 871.3 | True | 10.946 | 339.583 |
+| location | present | 2000 | 30.7 | 30.7 | 43.8 | 43.8 | 1661.8 | 1447.5 | 885.7 | 885.7 | True | 19.162 | 365.186 |
+| direct_ingest | present | 2000 | 30.7 | 30.7 | 3.1 | 3.1 | 1437.2 | 1437.2 | 885.7 | 885.7 | True | 10.692 | 209.051 |
+
+- 6 x 6 grid (500 m spacing, 300 m coverage), 60 vehicles, 1800 simulated seconds, then everything built and merged; 20 random points and speed ranges, the same at every radius and for both modes.
+- Both modes answer the same question: records whose RSU is in S. The baseline fetches and decrypts every record in the speed range, then drops those outside S; the location query searches only the regions of S. Per-point rows are in the CSV (scope = point).
+
+## E8_ingest: Ingest throughput vs build workers; envelope cost
+
+| part | path | timed | build_workers | records | indexes | ingest_s | build_s | merge_s | records_per_s | us_per_record | op | median_us | p95_us |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| throughput | phase2 | separate | 1 | 32768 | 32 | 8.85 | 10.66 |  | 1679.1 | 595.6 |  |  |  |
+| throughput | phase2 | separate | 2 | 32768 | 32 | 8.96 | 11.7 |  | 1586.1 | 630.5 |  |  |  |
+| throughput | phase2 | separate | 4 | 32768 | 32 | 9.96 | 11.87 |  | 1500.5 | 666.4 |  |  |  |
+| throughput | phase2 | separate | 8 | 32768 | 32 | 9.96 | 11.98 |  | 1493.6 | 669.5 |  |  |  |
+| throughput | phase1 | separate | 1 | 32768 | 1 | 3.67 | 18.02 |  | 1510.8 | 661.9 |  |  |  |
+| throughput | phase2 | e2_ingest_total | 1 | 32768 | 16 | 9.77 | 13.49 | 10.84 | 961.1 | 1040.4 |  |  |  |
+| throughput | phase1 | e2_ingest_total | 1 | 32768 | 2 | 0.98 | 13.43 | 16.11 | 1073.9 | 931.2 |  |  |  |
+| envelope |  |  |  |  |  |  |  |  |  |  | seal | 113.1 | 123.0 |
+| envelope |  |  |  |  |  |  |  |  |  |  | open_and_verify | 154.1 | 166.6 |
+| envelope |  |  |  |  |  |  |  |  |  |  | hpke_open | 47.1 | 52.8 |
+| envelope |  |  |  |  |  |  |  |  |  |  | ed25519_verify | 97.6 | 104.8 |
+| envelope |  |  |  |  |  |  |  |  |  |  | record_hash | 3.0 | 3.7 |
+
+- 32768 records over 8 regions (8 vehicles each); PCS state and cloud on SQLite on the work directory. Envelopes are sealed and Phase 1 records made before timing starts; sealing is not timed.
+- timed = separate: ingest_s: every record ingested, nothing built in between; then build_s: every staged record built into indexes; merges not run, not timed. One run per row. phase2: b_max = 1024; flush handling never builds. phase1: b_max = records + 1, because insert_many builds as soon as staging reaches b_max (P1 7.1 step 6), which would put build time inside ingest_s; the build then makes one index of every record.
+- timed = e2_ingest_total: E2 ingest_total: a stream of batches; per batch, ingest, build everything staged, then consolidate (merges cascade); all three timed and summed; median over repeats. Batches of 4096 records (16 flushes of 256, round robin over the RSUs, for phase2); s = 4 and b_max = 2^20 as in E2, so no build happens inside ingest; build_workers = 1; the row is the run with the median total of 5 after 1 warm-up. Same definition as E2's ingest_total, so the two paths and E2 compare directly.
+- Build workers run in threads; the scheme's AES, HMAC and HKDF calls are short, so the Python interpreter lock limits how much parallel builds can gain.
+- Payload header 32 bytes; envelope 1232 bytes.

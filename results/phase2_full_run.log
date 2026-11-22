@@ -1,0 +1,46 @@
+work dir results/tmp on btrfs
+E6 (full)
+    E6 T=1: median age 2.0 s with RSU reads, 2.0 s without
+    E6 T=2: median age 2.0 s with RSU reads, 2.0 s without
+    E6 T=5: median age 2.0 s with RSU reads, 4.0 s without
+    E6 T=10: median age 2.0 s with RSU reads, 6.0 s without
+    E6 T=20: median age 2.0 s with RSU reads, 12.0 s without
+    E6 T=40: median age 2.0 s with RSU reads, 23.0 s without
+E7 (full)
+    E7: 21600 records on a 6x6 grid, 153 indexes
+    E7 baseline: 4 indexes in one partition
+    E7 r=100 past location: median 2.585 ms, 55.8 payloads, 36.9 true results
+    E7 r=100 past direct_ingest: median 11.005 ms, 1437.2 payloads, 36.9 true results
+    E7 r=100 present location: median 2.681 ms, 55.8 payloads, 37.1 true results
+    E7 r=100 present direct_ingest: median 10.016 ms, 1437.2 payloads, 37.1 true results
+    E7 r=250 past location: median 3.377 ms, 149.7 payloads, 97.7 true results
+    E7 r=250 past direct_ingest: median 11.932 ms, 1437.2 payloads, 97.7 true results
+    E7 r=250 present location: median 3.654 ms, 149.7 payloads, 98.7 true results
+    E7 r=250 present direct_ingest: median 10.82 ms, 1437.2 payloads, 98.7 true results
+    E7 r=500 past location: median 4.824 ms, 249.1 payloads, 155.3 true results
+    E7 r=500 past direct_ingest: median 10.694 ms, 1437.2 payloads, 155.3 true results
+    E7 r=500 present location: median 5.883 ms, 249.1 payloads, 157.7 true results
+    E7 r=500 present direct_ingest: median 11.165 ms, 1437.2 payloads, 157.7 true results
+    E7 r=1000 past location: median 9.879 ms, 551.0 payloads, 330.4 true results
+    E7 r=1000 past direct_ingest: median 12.413 ms, 1437.2 payloads, 330.4 true results
+    E7 r=1000 present location: median 9.256 ms, 551.0 payloads, 335.6 true results
+    E7 r=1000 present direct_ingest: median 12.434 ms, 1437.2 payloads, 335.6 true results
+    E7 r=1500 past location: median 13.436 ms, 918.5 payloads, 554.0 true results
+    E7 r=1500 past direct_ingest: median 11.855 ms, 1437.2 payloads, 554.0 true results
+    E7 r=1500 present location: median 18.278 ms, 918.5 payloads, 562.9 true results
+    E7 r=1500 present direct_ingest: median 12.61 ms, 1437.2 payloads, 562.9 true results
+    E7 r=2000 past location: median 18.163 ms, 1447.5 payloads, 871.3 true results
+    E7 r=2000 past direct_ingest: median 10.946 ms, 1437.2 payloads, 871.3 true results
+    E7 r=2000 present location: median 19.162 ms, 1447.5 payloads, 885.7 true results
+    E7 r=2000 present direct_ingest: median 10.692 ms, 1437.2 payloads, 885.7 true results
+E8 (full)
+    E8: sealing 32768 envelopes for 8 regions
+    E8 workers=1: 1679 records/s (ingest 8.9 s, build 10.7 s)
+    E8 workers=2: 1586 records/s (ingest 9.0 s, build 11.7 s)
+    E8 workers=4: 1501 records/s (ingest 10.0 s, build 11.9 s)
+    E8 workers=8: 1494 records/s (ingest 10.0 s, build 12.0 s)
+    E8 phase1: 1511 records/s
+    E8 phase2 (E2 ingest_total): 961 records/s, 1040.4 us per record
+    E8 phase1 (E2 ingest_total): 1074 records/s, 931.2 us per record
+done in 21.4 min; results in results/
+exit 0

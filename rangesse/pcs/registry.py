@@ -20,6 +20,15 @@ from rangesse.pcs.state import PCSState
 _UINT32_MAX = 0xFFFFFFFF
 
 
+class RsuTokens(NamedTuple):
+    """What register_rsu hands out, once (P2 §10): the RSU's flush token, which the PCS keeps
+    only as a hash, and the PCS's fetch token for that RSU, which the PCS keeps in its fetch
+    token file and the RSU only as a hash (SPEC-QUESTION 67)."""
+
+    flush: str
+    fetch: str
+
+
 class VehicleStatus(Enum):
     ACTIVE = "ACTIVE"
     REVOKED = "REVOKED"
@@ -110,9 +119,10 @@ class Registry:
         coverage_m: float,
         region_id: int,
         url: str | None = None,
-    ) -> str:
-        """Returns the RSU's bearer token; the PCS keeps only its hash. Raises KeyError if
-        the rsu_id is taken. ``url`` is the RSU's base address for fetch_unsent; an RSU
+    ) -> RsuTokens:
+        """Returns the RSU's flush token (the PCS keeps only its hash) and a new fetch token
+        for it, which the caller stores (SPEC-QUESTION 67). Raises KeyError if the rsu_id is
+        taken. ``url`` is the RSU's base address for fetch_unsent; an RSU
         without one cannot be read (SPEC-QUESTION 62)."""
         if url is not None and not url.startswith(("http://", "https://")):
             raise ValueError("url must be an http or https address")
@@ -134,7 +144,7 @@ class Registry:
                 )
         except sqlite3.IntegrityError as exc:
             raise KeyError(rsu_id) from exc
-        return token
+        return RsuTokens(token, crypto.new_token())
 
     def rsu(self, rsu_id: int) -> RsuEntry | None:
         with self._state.reader() as db:

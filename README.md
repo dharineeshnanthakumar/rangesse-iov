@@ -170,20 +170,26 @@ Questions #42 onwards in [`QUESTIONS.md`](QUESTIONS.md).
 ### Running the services
 
 The PCS needs an HPKE key (`--hpke-key`, created and sealed like the master keys on first start;
-the public key is written next to it as `<file>.pub` for vehicles) and, for location queries, the
-token it presents to RSUs (`--rsu-fetch-token-file`). Register each RSU and vehicle through the
-admin listener; `register_rsu` returns the RSU's token and records its address:
+the public key is written next to it as `<file>.pub` for vehicles) and a file for the fetch tokens
+it presents to RSUs (`--rsu-fetch-token-file`, a JSON map rsu_id -> token, created if missing).
+Register each RSU and vehicle through the admin listener. `register_rsu` records the RSU's address
+and returns two tokens: the RSU's own flush token, and the PCS's fetch token for that RSU, which
+the PCS also adds to its fetch token file. The RSU is given only the fetch token's SHA-256 hex, and
+accepts no other RSU's fetch token:
 
 ```bash
 export RANGESSE_KEY_PASSPHRASE=...
 .venv/bin/python -m rangesse.pcs.server --state pcs.sqlite --keys master_keys.sealed \
-    --hpke-key hpke.sealed --rsu-fetch-token-file pcs_fetch_token \
+    --hpke-key hpke.sealed --rsu-fetch-token-file pcs_fetch_tokens.json \
     --cs-url http://127.0.0.1:8001 --cs-token-file cs_token --admin-token-file admin_token
 curl -s -H "Authorization: Bearer $(cat admin_token)" -X POST http://127.0.0.1:8002/admin/rsus \
     -d '{"rsu_id": 1, "lat": 12.97, "lon": 77.59, "coverage_m": 300, "region_id": 1,
-         "url": "http://127.0.0.1:8101"}' -H 'Content-Type: application/json'   # -> token
+         "url": "http://127.0.0.1:8101"}' -H 'Content-Type: application/json' > rsu1.json
+jq -r .token rsu1.json > rsu1_token
+jq -j .fetch_token rsu1.json | sha256sum | cut -d' ' -f1 > rsu1_fetch_token.sha256
 .venv/bin/python -m rangesse.rsu.server --rsu-id 1 --state rsu1.sqlite --trace rsu1.jsonl \
-    --pcs-url http://127.0.0.1:8000 --token-file rsu1_token --pcs-token-file pcs_fetch_token \
+    --pcs-url http://127.0.0.1:8000 --token-file rsu1_token \
+    --fetch-token-hash-file rsu1_fetch_token.sha256 \
     --port 8101
 ```
 

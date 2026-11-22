@@ -24,6 +24,7 @@ from rangesse import envelope
 from rangesse.clients.du_client import DUClient
 from rangesse.crypto import hash_token, new_token
 from rangesse.envelope import AckError, AckStatus
+from rangesse.pcs.fetch_tokens import FetchTokens
 from rangesse.pcs.query import (
     FIELDS,
     HttpRsuFetcher,
@@ -523,7 +524,7 @@ class LateLink:
 
 def test_location_query_over_http(tmp_path: Path) -> None:
     net = Net(tmp_path / "pcs.sqlite", n_rsus=0, n_min=1, k_min=1)
-    fetch_token = new_token()
+    fetch_tokens = FetchTokens()
     du_token = new_token()
     net.state.add_user("analyst", "du", hash_token(du_token))
     h = {"Authorization": f"Bearer {du_token}"}
@@ -534,17 +535,34 @@ def test_location_query_over_http(tmp_path: Path) -> None:
             i: RsuNode(i, net.cfg, RsuState(tmp_path / f"rsu{i}.sqlite"), links[i], RsuTrace(None))
             for i in (1, 2, 3)
         }
+        # SPEC-QUESTION 62, 67: register_rsu records each RSU's address and issues its own
+        # fetch token; the RSU is given only that token's hash
+        issued = {
+            i: net.registry.register_rsu(i, 12.9 + i / 100 if i < 3 else 13.5, 77.5, 300.0, i)
+            for i in (1, 2, 3)  # RSU 3 is far away, and gets no address
+        }
+        for i, tokens in issued.items():
+            links[i].link = HttpPcsLink(pcs_plain, tokens.flush)
+            fetch_tokens.set(i, tokens.fetch)
         with (
-            serving(rsu_app(nodes[1], token_hash(fetch_token))) as u1,
-            serving(rsu_app(nodes[2], token_hash(fetch_token))) as u2,
+            serving(rsu_app(nodes[1], token_hash(issued[1].fetch))) as u1,
+            serving(rsu_app(nodes[2], token_hash(issued[2].fetch))) as u2,
         ):
-            # SPEC-QUESTION 62: register_rsu records each RSU's address
-            for i, url in ((1, u1), (2, u2), (3, None)):
-                lat = 12.9 + i / 100 if i < 3 else 13.5  # RSU 3 is far away, and has no address
-                token = net.registry.register_rsu(i, lat, 77.5, 300.0, i, url)
-                links[i].link = HttpPcsLink(pcs_plain, token)
+            with net.state.transaction() as db:
+                for i, url in ((1, u1), (2, u2)):
+                    db.execute("UPDATE rsus SET url = ? WHERE rsu_id = ?", (url, i))
             assert net.registry.rsu(1).url == u1  # type: ignore[union-attr]
-            fetcher = HttpRsuFetcher(net.registry, fetch_token)
+            # Each RSU accepts only its own fetch token: RSU 1's is refused by RSU 2
+            for url, token, ok in (
+                (u1, issued[1].fetch, True),
+                (u2, issued[2].fetch, True),
+                (u2, issued[1].fetch, False),
+                (u1, issued[2].fetch, False),
+                (u1, issued[1].flush, False),
+            ):
+                r = httpx.post(f"{url}/fetch_unsent", headers={"Authorization": f"Bearer {token}"})
+                assert r.status_code == (200 if ok else 401)
+            fetcher = HttpRsuFetcher(net.registry, fetch_tokens)
             q = LocationQuery(net.pcs, net.state, net.registry, PCS_KEY, fetcher)
             with serving(create_app(net.pcs, net.state, net.ingest, q)) as pcs_url:
                 nodes[1].submit(v.seal_copy(v.record(NOW, 3, b"flushed"), 1).wire)
@@ -635,3 +653,24 @@ def test_unsent_speed_is_clamped(w: World) -> None:
     w.submit(v, v.record(NOW, 300, b"fast"), 1)
     rows = w.query(1, lo=15)
     assert [(r["data"], r["speed"]) for r in rows] == [(b"fast", 15)]
+
+
+def test_an_rsu_without_a_fetch_token_cannot_be_read(tmp_path: Path) -> None:
+    """SPEC-QUESTION 67: an RSU with an address but no fetch token is treated like one with
+    no address (#62): the fetcher will not read it, so a query reaching it answers 501."""
+    net = Net(tmp_path / "pcs.sqlite", n_rsus=0)
+    net.registry.register_rsu(1, 12.9, 77.5, 300.0, 1, "http://127.0.0.1:9")
+    net.registry.register_rsu(2, 12.9, 77.6, 300.0, 2, "http://127.0.0.1:9")
+    tokens = FetchTokens(tokens={2: "t2"})
+    fetcher = HttpRsuFetcher(net.registry, tokens)
+    one, two = net.registry.rsu(1), net.registry.rsu(2)
+    assert one is not None and two is not None
+    assert not fetcher.reachable(one) and fetcher.reachable(two)
+    with pytest.raises(Unreachable):
+        fetcher.fetch_unsent(1)
+    q = LocationQuery(net.pcs, net.state, net.registry, PCS_KEY, fetcher)
+    with pytest.raises(Unreachable):
+        q.query(0, 15, None, None, 12.9, 77.5, 10.0)
+    q.close()
+    fetcher.close()
+    net.state.close()

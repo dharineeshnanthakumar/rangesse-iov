@@ -40,6 +40,7 @@ from rangesse.crypto import (
 )
 from rangesse.index import IndexMeta
 from rangesse.pcs.core import PCS, DirectIngestDisabled, MergeResult, Record, SnapshotExpired
+from rangesse.pcs.fetch_tokens import FetchTokens
 from rangesse.pcs.ingest import FlushRejected, Ingest
 from rangesse.pcs.query import HttpRsuFetcher, LocationQuery, QueryError, Unreachable
 from rangesse.pcs.registry import Registry
@@ -300,6 +301,7 @@ def create_admin_app(
     admin_token_hash: str,
     scheduler: Scheduler | None = None,
     ingest: Ingest | None = None,
+    fetch_tokens: FetchTokens | None = None,
 ) -> FastAPI:
     """The admin calls of section 8. Every request must come from a loopback address and
     carry the admin bearer token (section 4); the server keeps only the token's hash."""
@@ -354,16 +356,22 @@ def create_admin_app(
 
     @app.post("/admin/rsus")
     def register_rsu(body: RsuIn) -> dict[str, Any]:
-        """P2 §10 register_rsu. The RSU's bearer token is shown once and never stored."""
+        """P2 §10 register_rsu. Returns, once, the RSU's flush token (stored only as a hash)
+        and the PCS's fetch token for it, which goes into the fetch token file; the RSU is
+        configured with its hash (SPEC-QUESTION 67). Without a fetch token file there is
+        nowhere to keep that token, so the call answers 501."""
+        if fetch_tokens is None:
+            raise HTTPException(status_code=501, detail="no --rsu-fetch-token-file configured")
         try:
-            token = registry.register_rsu(
+            tokens = registry.register_rsu(
                 body.rsu_id, body.lat, body.lon, body.coverage_m, body.region_id, body.url
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=409, detail="rsu exists") from exc
-        return {"rsu_id": body.rsu_id, "token": token}
+        fetch_tokens.set(body.rsu_id, tokens.fetch)
+        return {"rsu_id": body.rsu_id, "token": tokens.flush, "fetch_token": tokens.fetch}
 
     @app.post("/admin/force_batch")
     def force_batch() -> dict[str, Any]:
@@ -464,9 +472,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--hpke-key", help="sealed HPKE private-key file (created if absent; Phase 2 ingest)"
     )
-    # SPEC-QUESTION: 67  one fetch token, presented to every RSU
+    # SPEC-QUESTION: 67  one fetch token per RSU
     parser.add_argument(
-        "--rsu-fetch-token-file", help="the token the PCS presents to RSUs for fetch_unsent"
+        "--rsu-fetch-token-file",
+        help="JSON map rsu_id -> the token the PCS presents to that RSU for fetch_unsent; "
+        "register_rsu adds to it (created if missing)",
     )
     parser.add_argument("--rsu-ca-file", help="CA bundle to verify the RSUs' TLS certificates")
     parser.add_argument("--cs-url", required=True)
@@ -504,11 +514,12 @@ def main(argv: list[str] | None = None) -> None:
     ingest = None if hpke_key is None else Ingest(pcs, state, Registry(state), hpke_key)
     location = None
     fetcher = None
-    if hpke_key is not None and args.rsu_fetch_token_file:
+    fetch_tokens = FetchTokens(args.rsu_fetch_token_file) if args.rsu_fetch_token_file else None
+    if hpke_key is not None and fetch_tokens is not None:
         # SPEC-QUESTION: 62  RSU addresses come from the registry
         fetcher = HttpRsuFetcher(
             Registry(state),
-            Path(args.rsu_fetch_token_file).read_text().strip(),
+            fetch_tokens,
             timeout_s=cfg.fetch_timeout_s,
             verify=args.rsu_ca_file if args.rsu_ca_file else True,
         )
@@ -518,7 +529,9 @@ def main(argv: list[str] | None = None) -> None:
     scheduler = None if args.no_scheduler else Scheduler(pcs, 1.0, extra)
 
     tls = (args.tls_cert, args.tls_key)
-    admin_app = create_admin_app(pcs, state, admin_token_hash, scheduler, ingest)
+    admin_app = create_admin_app(
+        pcs, state, admin_token_hash, scheduler, ingest, fetch_tokens=fetch_tokens
+    )
     admin_sock = listening_socket("127.0.0.1", args.admin_port)
     admin = uvicorn.Server(server_config(admin_app, "127.0.0.1", args.admin_port, *tls))
     admin_thread = threading.Thread(

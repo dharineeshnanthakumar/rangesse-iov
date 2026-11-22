@@ -1,14 +1,16 @@
 """The RSU service (P2 §6, §10).
 
 Run: python -m rangesse.rsu.server --rsu-id 1 --state rsu1.sqlite --trace rsu1.jsonl
-     --pcs-url http://127.0.0.1:8000 --token-file rsu1_token --pcs-token-file pcs_fetch_token
+     --pcs-url http://127.0.0.1:8000 --token-file rsu1_token
+     --fetch-token-hash-file rsu1_fetch_token.sha256
      [--port 8101] [--tls-cert cert.pem --tls-key key.pem] [--cs-ca-file ca.pem]
 
 Vehicle side, unauthenticated: POST /submit (the raw W_env-byte envelope; answers the raw
 32-byte digest) and GET /ack/{digest hex} (the raw 93-byte ack, or 204 "not yet"). A vehicle
 may name its radio session in the X-Radio-Session header (simulation only).
-PCS side: POST /fetch_unsent with the PCS's bearer token, whose hash the RSU keeps
-(SPEC-QUESTION 54). The RSU sends flushes to the PCS's /rsu/flush with its own token.
+PCS side: POST /fetch_unsent with the PCS's fetch token for this RSU. register_rsu issues one
+per RSU; the RSU is configured with its SHA-256 hex only and accepts no other token
+(SPEC-QUESTION 54, 67). The RSU sends flushes to the PCS's /rsu/flush with its own token.
 
 Like the PCS, the RSU refuses a non-loopback address without TLS unless --insecure is given.
 """
@@ -48,6 +50,14 @@ def token_hash(token: str) -> str:
 def _bearer_ok(authorization: str | None, expected_hash: str) -> bool:
     scheme, _, token = (authorization or "").partition(" ")
     return scheme.lower() == "bearer" and secrets.compare_digest(token_hash(token), expected_hash)
+
+
+def read_token_hash(path: Path) -> str:
+    """A token hash file: 64 lowercase hex characters (SPEC-QUESTION 67)."""
+    value = path.read_text().strip()
+    if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+        raise ValueError(f"{path} must hold a SHA-256 hex digest")
+    return value
 
 
 def create_app(node: RsuNode, pcs_token_hash: str) -> FastAPI:
@@ -136,7 +146,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--pcs-url", required=True)
     parser.add_argument("--token-file", required=True, help="this RSU's token, from register_rsu")
     parser.add_argument(
-        "--pcs-token-file", required=True, help="the token the PCS presents to fetch_unsent"
+        "--fetch-token-hash-file",
+        required=True,
+        help="SHA-256 hex of this RSU's fetch token from register_rsu (the token itself is "
+        "never given to the RSU)",
     )
     parser.add_argument("--pcs-ca-file", help="CA bundle to verify the PCS's TLS certificate")
     parser.add_argument("--host", default="127.0.0.1")
@@ -158,7 +171,7 @@ def main(argv: list[str] | None = None) -> None:
         verify=args.pcs_ca_file if args.pcs_ca_file else True,
     )
     node = RsuNode(args.rsu_id, cfg, state, link, trace)
-    pcs_hash = token_hash(Path(args.pcs_token_file).read_text().strip())
+    pcs_hash = read_token_hash(Path(args.fetch_token_hash_file))
     stop = threading.Event()
     loop = threading.Thread(target=node.run, args=(stop,), name="rsu-flush", daemon=True)
     try:

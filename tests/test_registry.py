@@ -1,6 +1,7 @@
 """Vehicle and RSU registries (P2 §4) and their admin calls (P2 §10)."""
 
 import base64
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 
 from rangesse import crypto
 from rangesse.crypto import SigningKey, new_token
+from rangesse.pcs.fetch_tokens import FetchTokens
 from rangesse.pcs.registry import Registry, RsuEntry, VehicleStatus
 from rangesse.pcs.server import create_admin_app, load_or_create_hpke_key
 from rangesse.pcs.state import PCSState
@@ -54,7 +56,8 @@ def test_vehicle_input_checks(state: PCSState) -> None:
 
 def test_rsu_registry_and_region_map(state: PCSState) -> None:
     reg = Registry(state)
-    token = reg.register_rsu(5, 12.97, 77.59, 300.0, 9)
+    tokens = reg.register_rsu(5, 12.97, 77.59, 300.0, 9)
+    token = tokens.flush
     assert reg.rsu(5) == RsuEntry(5, 12.97, 77.59, 300.0, 9)
     assert reg.region_of(5) == 9  # read from the table, not equal to rsu_id
     assert reg.rsu_for_token(token) == reg.rsu(5)
@@ -64,11 +67,17 @@ def test_rsu_registry_and_region_map(state: PCSState) -> None:
     with pytest.raises(KeyError):
         reg.region_of(6)
     t2 = reg.register_rsu(2, 0.0, 0.0, 300.0, 2)
-    assert t2 != token and [r.rsu_id for r in reg.rsus()] == [2, 5]
-    # Only the token's hash is stored
+    assert t2.flush != token and [r.rsu_id for r in reg.rsus()] == [2, 5]
+    # SPEC-QUESTION 67: a fetch token per RSU, distinct from every flush token
+    assert len({tokens.flush, tokens.fetch, t2.flush, t2.fetch}) == 4
+    assert reg.rsu_for_token(tokens.fetch) is None  # a fetch token cannot flush
+    # Only the flush token's hash is stored; no fetch token is in the registry at all
     with state.reader() as db:
         stored = [r[0] for r in db.execute("SELECT token_hash FROM rsus")]
+        dump = "\n".join(db.iterdump())
     assert token not in stored and crypto.hash_token(token) in stored
+    for fetch in (tokens.fetch, t2.fetch):
+        assert fetch not in dump and crypto.hash_token(fetch) not in dump
 
 
 @pytest.mark.parametrize(
@@ -107,7 +116,7 @@ def test_registries_survive_a_restart(tmp_path: Path) -> None:
     s = PCSState(path)
     key = SigningKey.generate()
     Registry(s).register_vehicle(b"\x07" * 8, key.public_bytes())
-    token = Registry(s).register_rsu(1, 1.0, 2.0, 300.0, 1)
+    token = Registry(s).register_rsu(1, 1.0, 2.0, 300.0, 1).flush
     s.close()
     s = PCSState(path)
     reg = Registry(s)
@@ -140,7 +149,10 @@ def test_admin_calls_over_http(tmp_path: Path) -> None:
     h = {"Authorization": f"Bearer {admin_token}"}
     key = SigningKey.generate()
     vid = b"\x09" * 8
-    with serving(create_admin_app(pcs, state, crypto.hash_token(admin_token))) as url:
+    token_file = tmp_path / "pcs_fetch_tokens.json"
+    fetch_tokens = FetchTokens(token_file)
+    app = create_admin_app(pcs, state, crypto.hash_token(admin_token), fetch_tokens=fetch_tokens)
+    with serving(app) as url:
         body = {"vid": _b64(vid), "public_key": _b64(key.public_bytes())}
         r = httpx.post(f"{url}/admin/vehicles", json=body, headers=h)
         assert r.status_code == 200 and r.json()["status"] == "ACTIVE"
@@ -157,11 +169,44 @@ def test_admin_calls_over_http(tmp_path: Path) -> None:
                "url": "http://127.0.0.1:8103"}  # fmt: skip
         r = httpx.post(f"{url}/admin/rsus", json=rsu, headers=h)
         assert r.status_code == 200 and r.json()["rsu_id"] == 3
-        token = r.json()["token"]
+        token, fetch = r.json()["token"], r.json()["fetch_token"]
+        # SPEC-QUESTION 67: the fetch token goes to the PCS's fetch token file (mode 0600)
+        assert fetch != token and fetch_tokens.get(3) == fetch
+        assert json.loads(token_file.read_text()) == {"3": fetch}
+        assert (token_file.stat().st_mode & 0o777) == 0o600
+        assert FetchTokens(token_file).get(3) == fetch  # survives a restart
         assert httpx.post(f"{url}/admin/rsus", json=rsu, headers=h).status_code == 409
+        assert fetch_tokens.get(3) == fetch  # a refused registration changes no token
         bad_rsu = {**rsu, "rsu_id": 4, "lat": 100.0}
         assert httpx.post(f"{url}/admin/rsus", json=bad_rsu, headers=h).status_code == 400
     reg = Registry(state)
     assert reg.vehicle(vid) is not None and reg.active_key(vid) is None
     assert reg.rsu_for_token(token) == RsuEntry(3, 1.5, 2.5, 300.0, 3, "http://127.0.0.1:8103")
     state.close()
+
+
+def test_register_rsu_needs_a_fetch_token_file(tmp_path: Path) -> None:
+    """SPEC-QUESTION 67: without --rsu-fetch-token-file there is nowhere to keep the RSU's
+    fetch token, so register_rsu answers 501 and registers nothing."""
+    state = PCSState(tmp_path / "pcs.sqlite")
+    admin_token = new_token()
+    h = {"Authorization": f"Bearer {admin_token}"}
+    rsu = {"rsu_id": 1, "lat": 1.0, "lon": 2.0, "coverage_m": 300.0, "region_id": 1}
+    with serving(create_admin_app(make_pcs(), state, crypto.hash_token(admin_token))) as url:
+        assert httpx.post(f"{url}/admin/rsus", json=rsu, headers=h).status_code == 501
+    assert Registry(state).rsu(1) is None
+    state.close()
+
+
+def test_fetch_token_file_checks(tmp_path: Path) -> None:
+    path = tmp_path / "tokens.json"
+    for bad in ("[]", '{"1": 5}', '{"1": ""}', '{"x": "t"}'):
+        path.write_text(bad)
+        with pytest.raises(ValueError):
+            FetchTokens(path)
+    path.unlink()
+    tokens = FetchTokens(path)  # a missing file is an empty map
+    assert tokens.get(1) is None and not path.exists()
+    tokens.set(2, "b")
+    tokens.set(1, "a")
+    assert FetchTokens(path).get(1) == "a" and FetchTokens(path).get(2) == "b"

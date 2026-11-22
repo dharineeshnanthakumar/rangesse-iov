@@ -26,8 +26,8 @@ def b64(b: bytes) -> str:
 
 def test_rsu_flushes_to_the_pcs_over_http(tmp_path: Path) -> None:
     net = Net(tmp_path / "pcs.sqlite", n_rsus=0)
-    token = net.registry.register_rsu(4, 12.9, 77.5, 300.0, 4)
-    other = net.registry.register_rsu(5, 12.9, 77.6, 300.0, 5)
+    token = net.registry.register_rsu(4, 12.9, 77.5, 300.0, 4).flush
+    other = net.registry.register_rsu(5, 12.9, 77.6, 300.0, 5).flush
     admin_token = new_token()
     admin_h = {"Authorization": f"Bearer {admin_token}"}
     v, stranger = net.vehicle(1), net.vehicle(2, register=False)

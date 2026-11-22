@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 import numpy as np
 
+from rangesse.crypto import hash_token as token_hash
 from rangesse.crypto import new_token
 from rangesse.sim.layout import Layout
 from rangesse.sim.vehicles import Report, SimVehicle, place
@@ -92,7 +93,7 @@ class Cluster:
         cs_token = _secret(f / "cs_token", new_token())
         admin_token = new_token()
         _secret(f / "admin_token", admin_token)
-        fetch_token = _secret(f / "pcs_fetch_token", new_token())
+        fetch_tokens = f / "pcs_fetch_tokens.json"  # filled in by register_rsu
 
         cs_port = free_port()
         proc = self._run(
@@ -108,7 +109,7 @@ class Cluster:
             "--keys", str(f / "master_keys.sealed"), "--hpke-key", str(f / "hpke.sealed"),
             "--cs-url", f"http://127.0.0.1:{cs_port}", "--cs-token-file", str(cs_token),
             "--admin-token-file", str(f / "admin_token"),
-            "--rsu-fetch-token-file", str(fetch_token),
+            "--rsu-fetch-token-file", str(fetch_tokens),
             "--port", str(pcs_port), "--admin-port", str(admin_port),
         )  # fmt: skip
         wait_for_port(pcs_port, proc)
@@ -136,14 +137,18 @@ class Cluster:
                 "region_id": site.rsu_id,
                 "url": url,
             }
-            token = self.admin("POST", "/admin/rsus", json=body)["token"]
-            token_file = _secret(f / f"rsu{site.rsu_id}_token", token)
+            issued = self.admin("POST", "/admin/rsus", json=body)
+            token_file = _secret(f / f"rsu{site.rsu_id}_token", issued["token"])
+            # SPEC-QUESTION 67: the RSU gets only the hash of its own fetch token
+            hash_file = _secret(
+                f / f"rsu{site.rsu_id}_fetch_token.sha256", token_hash(issued["fetch_token"])
+            )
             proc = self._run(
                 f"rsu{site.rsu_id}", "rangesse.rsu.server", "--rsu-id", str(site.rsu_id),
                 "--state", str(f / f"rsu{site.rsu_id}.sqlite"),
                 "--trace", str(f / f"rsu{site.rsu_id}_trace.jsonl"),
                 "--pcs-url", self.pcs_url, "--token-file", str(token_file),
-                "--pcs-token-file", str(fetch_token), "--port", str(port),
+                "--fetch-token-hash-file", str(hash_file), "--port", str(port),
             )  # fmt: skip
             wait_for_port(port, proc)
             self.rsu_urls[site.rsu_id] = url

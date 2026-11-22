@@ -26,7 +26,7 @@ from rangesse.config import Config
 from rangesse.envelope import AckPlain, AckStatus, AuthFailed, OpenFailed
 from rangesse.rsu import node as rsu_node
 from rangesse.rsu.node import ACK_LEN, W_ENV, RsuNode, SizeRejected
-from rangesse.rsu.server import HttpPcsLink, create_app, token_hash
+from rangesse.rsu.server import HttpPcsLink, create_app, read_token_hash, token_hash
 from rangesse.rsu.state import RsuState
 from rangesse.rsu.trace import EVENTS, TRACE_FIELDS, RsuTrace, read_trace
 from rangesse.vehicle.http import HttpRadio, RadioError
@@ -718,3 +718,16 @@ def test_a_clock_jump_does_not_stall_the_flush_loop(rig: Rig) -> None:
     rig.clock.t += 0.1
     rig.node.tick()
     assert len(rig.pcs.calls) == 2
+
+
+def test_rsu_reads_only_a_fetch_token_hash(tmp_path: Path) -> None:
+    """SPEC-QUESTION 67: the RSU is configured with the SHA-256 hex of its fetch token, never
+    the token itself; anything else in the file is refused."""
+    path = tmp_path / "rsu1_fetch_token.sha256"
+    token = crypto.new_token()
+    path.write_text(token_hash(token) + "\n")
+    assert read_token_hash(path) == crypto.hash_token(token)
+    for bad in (token, token_hash(token).upper(), token_hash(token)[:-1], ""):
+        path.write_text(bad)
+        with pytest.raises(ValueError):
+            read_token_hash(path)

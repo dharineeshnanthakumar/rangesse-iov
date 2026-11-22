@@ -370,7 +370,7 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     *Resolution:* no new feature. The spec will state that a vehicle's last records lost by an RSU are detected
     when that vehicle next transmits. Test 12 keeps counting tail losses separately.
 
-65. **[Open]** **What runs in parallel with build_workers > 1 (P2 §7.3, #55)?** The spec says "up to build_workers
+65. **[Resolved]** **What runs in parallel with build_workers > 1 (P2 §7.3, #55)?** The spec says "up to build_workers
     regions may build at the same time; each region has its own closing buffer and build lock". Since b443b16, only
     the dictionary build (P1 §6.4) runs in parallel, in worker processes. For all candidate regions, one
     `build_all` pass first chooses chunks and seals and uploads payloads in the main process, one region at a
@@ -380,18 +380,29 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     and the spec sentence should say that up to build_workers regions' dictionaries are built at once, while
     chunk selection, uploads and commits stay in one process. No code change. (`rangesse/pcs/core.py`
     `_build_regions`)
-66. **[Open]** **The RSU trace has a sixth event, flush_failed (P2 §6, §11, #57).** §6 lists five trace events
+    *Resolution:* accepted as proposed; spec v0.1.6 §7.3 says so.
+66. **[Resolved]** **The RSU trace has a sixth event, flush_failed (P2 §6, §11, #57).** §6 lists five trace events
     (submit, ack_request, flush_sent, flush_acked, fetch_unsent). Since #57 the RSU also writes `flush_failed`
     when the PCS is unreachable or refuses a flush. §11 lists that observation, so it is not new leakage, but §6's
     event list does not include it. *Reading for now:* keep the event and add it to §6's list. No code change.
     (`rangesse/rsu/trace.py` `EVENTS`, `rangesse/rsu/node.py`)
-67. **[Open]** **One fetch token for every RSU, or one per RSU (P2 §4)?** §4 says "the PCS's own fetch token for each
+    *Resolution:* accepted as proposed; spec v0.1.6 §6 lists flush_failed.
+67. **[Resolved]** **One fetch token for every RSU, or one per RSU (P2 §4)?** §4 says "the PCS's own fetch token for each
     RSU is a secret and is kept in a separate token file", which can be read as one token per RSU. The code has one
     token, given by `--rsu-fetch-token-file`, which the PCS presents to every RSU. Each RSU is configured with that
     same token (#54, #62). *Reading for now:* one shared token, as #54 and #62 resolved. The spec sentence should
     say "the PCS's fetch token, which it presents to every RSU". With one token, an RSU that leaks it lets anyone
     call fetch_unsent on every RSU; per-RSU tokens would limit that to one RSU. No code change.
     (`rangesse/pcs/server.py`, `rangesse/pcs/query.py` `HttpRsuFetcher`)
+    *Resolution (per-RSU tokens were chosen; spec v0.1.6 §4, §10):* register_rsu issues both of an RSU's
+    tokens: its flush token (the PCS keeps the hash) and the PCS's fetch token for it. The admin call adds
+    the fetch token to `--rsu-fetch-token-file`, a JSON map rsu_id -> token, rewritten atomically with
+    mode 0600, and the running fetcher uses it at once. Without that file, register_rsu answers 501, since
+    there is nowhere to keep the token. The RSU takes `--fetch-token-hash-file` (the SHA-256 hex only)
+    and accepts only that token. Tests check that RSU 1's fetch token is refused by RSU 2 and the
+    reverse. An RSU in S with no fetch token is treated like one with no address: the query answers
+    501. (`rangesse/pcs/fetch_tokens.py`, `rangesse/pcs/query.py`, `rangesse/pcs/server.py`,
+    `rangesse/rsu/server.py`)
 
 ### Follow-up tasks (scheduled, not open questions)
 

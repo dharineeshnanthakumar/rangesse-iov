@@ -29,6 +29,7 @@ from rangesse import envelope
 from rangesse.crypto import HpkePrivateKey, IntegrityError
 from rangesse.envelope import AuthFailed, EnvType, OpenFailed
 from rangesse.pcs.core import PCS, SnapshotExpired
+from rangesse.pcs.fetch_tokens import FetchTokens
 from rangesse.pcs.registry import Registry, RsuEntry
 from rangesse.pcs.state import PCSState, Snapshot
 
@@ -66,29 +67,31 @@ class RsuFetcher(Protocol):
 
 
 class HttpRsuFetcher:
-    """fetch_unsent over HTTP, with the PCS's bearer token, at the address the RSU registry
-    holds for each RSU (SPEC-QUESTION 62)."""
+    """fetch_unsent over HTTP, at the address the RSU registry holds for each RSU
+    (SPEC-QUESTION 62), with that RSU's own fetch token (SPEC-QUESTION 67)."""
 
     def __init__(
         self,
         registry: Registry,
-        token: str,
+        tokens: FetchTokens,
         timeout_s: float = 2.0,
         verify: str | bool = True,
     ) -> None:
         self._registry = registry
-        self._client = httpx.Client(
-            headers={"Authorization": f"Bearer {token}"}, timeout=timeout_s, verify=verify
-        )
+        self._tokens = tokens
+        self._client = httpx.Client(timeout=timeout_s, verify=verify)
 
     def reachable(self, rsu: RsuEntry) -> bool:
-        return rsu.url is not None
+        return rsu.url is not None and self._tokens.get(rsu.rsu_id) is not None
 
     def fetch_unsent(self, rsu_id: int) -> list[bytes]:
         entry = self._registry.rsu(rsu_id)
-        if entry is None or entry.url is None:
-            raise Unreachable(f"RSU {rsu_id} has no address")
-        r = self._client.post(f"{entry.url.rstrip('/')}/fetch_unsent")
+        token = self._tokens.get(rsu_id)
+        if entry is None or entry.url is None or token is None:
+            raise Unreachable(f"RSU {rsu_id} has no address or no fetch token")
+        r = self._client.post(
+            f"{entry.url.rstrip('/')}/fetch_unsent", headers={"Authorization": f"Bearer {token}"}
+        )
         r.raise_for_status()
         return [base64.b64decode(e) for e in r.json()["envelopes"]]
 
@@ -230,11 +233,11 @@ class LocationQuery:
         s = self.select(lat, lon, r)  # step 2
         if not s:
             return QueryResult([], [], now_ms)  # and nothing is sent anywhere
-        # SPEC-QUESTION: 62  an RSU in S without an address makes the query unanswerable,
-        # whatever the window: the set of RSUs read never depends on more than S and t2
+        # SPEC-QUESTION: 62, 67  an RSU in S without an address or fetch token makes the query
+        # unanswerable, whatever the window: the RSUs read never depend on more than S and t2
         missing = [e.rsu_id for e in s if not self._fetcher.reachable(e)]
         if missing:
-            raise Unreachable(f"RSUs without an address: {missing}")
+            raise Unreachable(f"RSUs without an address or fetch token: {missing}")
         regions = sorted({e.region_id for e in s})  # from the registry, never from rsu_id
 
         # Step 3, before the snapshot (SPEC-QUESTION 42)

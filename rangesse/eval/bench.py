@@ -1097,6 +1097,8 @@ EXPERIMENTS: dict[str, Callable[[Profile, int, Path], Experiment]] = {
 
 
 def summary_table(rows: Sequence[dict[str, Any]], wanted: Sequence[str]) -> list[str]:
+    """One Markdown table; rows with scope = point are per-point detail, kept in the CSV."""
+    rows = [row for row in rows if row.get("scope", "") != "point"]
     columns = [c for c in wanted if any(row.get(c, "") != "" for row in rows)]
     lines = ["| " + " | ".join(columns) + " |", "|" + " --- |" * len(columns)]
     for row in rows:
@@ -1179,11 +1181,13 @@ def estimate(profile: Profile) -> str:
             "simulated seconds (E6)": profile.e6_horizon_s
             * (len(profile.e6_T) + len(profile.e6_traffic) + len(profile.e6_thresholds)),
             "simulated seconds (E7)": profile.e7_horizon_s,
-            "location queries timed (E7)": len(profile.e7_r)
+            "location and baseline queries timed (E7)": len(profile.e7_r)
+            * 2
             * 2
             * profile.e7_queries
             * profile.repeats,
-            "records ingested (E8)": profile.e8_records * (len(profile.e8_workers) + 1),
+            "records ingested (E8)": profile.e8_records
+            * (len(profile.e8_workers) + 1 + 2 * (profile.warmup + profile.repeats)),
         },
         indent=2,
     )

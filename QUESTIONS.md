@@ -369,3 +369,10 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     (`tests/test_sim.py`)
     *Resolution:* no new feature. The spec will state that a vehicle's last records lost by an RSU are detected
     when that vehicle next transmits. Test 12 keeps counting tail losses separately.
+
+### Follow-up tasks (scheduled, not open questions)
+
+- **[Open: follow-up]** **build_workers should use processes, not threads (P2 §7.3).** `PCS.build_all` runs
+  region builds in a `ThreadPoolExecutor`. The GIL serialises the AES, HMAC and HKDF calls each build is made
+  of, so E8 shows no gain from 2, 4 or 8 workers. Move the per-region build to worker processes. To be scheduled
+  before the final E1–E8 rerun. (`rangesse/pcs/core.py` `build_all`, `rangesse/eval/phase2_bench.py` E8)

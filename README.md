@@ -235,8 +235,10 @@ Phase 1 baseline (direct_ingest on, n_min = k_min = 1).
 ### Evaluation and traces
 
 `python -m rangesse.eval.bench` runs E6 (freshness, staging memory, time to the first index),
-E7 (location query latency vs r, against the direct_ingest baseline) and E8 (ingest throughput
-vs build workers, envelope cost) along with E1 to E5; `--only E6,E7,E8` runs only those.
+E7 (location query cost vs r: indexes searched, entries returned, payloads fetched, true results
+and latency per point, against the direct_ingest baseline filtered to the same RSUs) and E8
+(ingest throughput vs build workers, also under E2's ingest_total definition; envelope cost)
+along with E1 to E5; `--only E6,E7,E8` runs only those.
 `python -m rangesse.eval.trace_export --phase2 --out OUT` exports per-RSU and cloud adversary
 views and the ground truth; see [`docs/TRACE_FORMAT.md`](docs/TRACE_FORMAT.md#phase-2-export-p2-11).
 

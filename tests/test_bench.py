@@ -108,14 +108,52 @@ def test_quick_profile_smoke(tmp_path: Path) -> None:
     assert fresh[(biggest_t, "pcs_only")] > fresh[(biggest_t, "rsu_reads")]
     e7 = read_rows(tmp_path / "E7_location.csv")
     assert {r["mode"] for r in e7} == {"location", "direct_ingest"}
-    location = [r for r in e7 if r["mode"] == "location"]
+    radius = [r for r in e7 if r["scope"] == "radius"]
+    location = [r for r in radius if r["mode"] == "location"]
     assert {r["window"] for r in location} == {"past", "present"}
-    touched = [float(r["mean_rsus_touched"]) for r in location if r["window"] == "past"]
+    touched = [float(r["mean_rsus_in_s"]) for r in location if r["window"] == "past"]
     assert touched == sorted(touched) and touched[0] < touched[-1]  # more RSUs as r grows
+    # The baseline answers the same question at every radius; both answers are exact
+    assert {(r["r_m"], r["window"]) for r in radius if r["mode"] == "direct_ingest"} == {
+        (r["r_m"], r["window"]) for r in location
+    }
+    points = [r for r in e7 if r["scope"] == "point"]
+    assert points and all(r["correct"] == "True" for r in points)
+    assert any(int(r["true_results"]) > 0 for r in points)
+    for r in points:
+        assert int(r["rows_returned"]) == int(r["true_results"])
+        if r["mode"] == "direct_ingest":  # a location query also reads PCS staging
+            assert int(r["payloads_fetched"]) >= int(r["true_results"])
+            assert int(r["indexes_searched"]) >= (int(r["true_results"]) > 0)
+        assert int(r["entries_returned"]) >= int(r["payloads_fetched"])
+        assert int(r["searches"]) >= int(r["indexes_searched"])
+    assert any(int(r["entries_returned"]) > int(r["payloads_fetched"]) for r in points)
+    by_point = {(r["r_m"], r["window"], r["point"], r["mode"]): r for r in points}
+    for (rm, w, pt, mode), r in by_point.items():
+        if mode == "location":
+            base = by_point[(rm, w, pt, "direct_ingest")]
+            assert int(base["payloads_fetched"]) >= int(r["payloads_fetched"])
+    e7_table = summary.split("## E7")[1].split("\n## ")[0]
+    table_rows = [x for x in e7_table.splitlines() if x.startswith(("| location", "| direct"))]
+    assert len(table_rows) == len(radius)  # per-point rows stay in the CSV
     e8 = read_rows(tmp_path / "E8_ingest.csv")
     workers = {r["build_workers"] for r in e8 if r.get("path") == "phase2"}
     assert workers == {"1", "2", "4", "8"}
     assert {r["path"] for r in e8 if r["part"] == "throughput"} == {"phase1", "phase2"}
+    e2_rows = [r for r in e8 if r.get("timed") == "e2_ingest_total"]
+    assert {r["path"] for r in e2_rows} == {"phase1", "phase2"}
+    for r in e2_rows:
+        total = float(r["ingest_s"]) + float(r["build_s"]) + float(r["merge_s"])
+        assert (
+            abs(float(r["us_per_record"]) - total / int(r["records"]) * 1e6)
+            < 0.02 * float(r["us_per_record"]) + 5
+        )
+    separate = [r for r in e8 if r.get("timed") == "separate"]
+    assert all(r["merge_s"] == "" for r in separate)
+    # No build hides inside ingest_s: each path's builds show up in build_s
+    assert all(float(r["build_s"]) > 0 for r in separate)
+    assert all(float(r["merge_s"]) > 0 for r in e2_rows if r["path"] == "phase1")
+    assert "ingest_total" in summary and "merges not run" in summary
     ops = {r["op"] for r in e8 if r["part"] == "envelope"}
     assert ops == {"seal", "open_and_verify", "hpke_open", "ed25519_verify", "record_hash"}
 

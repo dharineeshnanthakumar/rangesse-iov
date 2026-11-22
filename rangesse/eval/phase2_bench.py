@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,7 +32,7 @@ from rangesse.pcs.core import PCS, Record
 from rangesse.pcs.ingest import Ingest
 from rangesse.pcs.query import LocationQuery
 from rangesse.pcs.registry import Registry, RsuEntry
-from rangesse.pcs.state import PCSState
+from rangesse.pcs.state import PCSState, RecordState
 from rangesse.sim.simulation import SimSettings, Simulation
 from rangesse.storage.api import DictName, Pair, PayloadItem
 from rangesse.storage.sqlite import SQLiteStorage
@@ -223,12 +224,18 @@ def e6(profile: Profile, seed: int, folder: Path) -> Experiment:
 
 
 class Counting:
-    """Counts the cloud calls a query makes (searches, payloads fetched)."""
+    """Counts the cloud calls a query makes: searches, distinct indexes searched, entries the
+    searches returned, and payloads fetched."""
 
     def __init__(self, inner: Any) -> None:
         self._inner = inner
+        self.reset()
+
+    def reset(self) -> None:
         self.searches = 0
+        self.entries = 0
         self.payloads = 0
+        self.indexes: set[bytes] = set()
 
     def put_payloads(self, items: Sequence[PayloadItem]) -> None:
         self._inner.put_payloads(items)
@@ -246,7 +253,9 @@ class Counting:
 
     def search(self, index_id: bytes, name: DictName, token: bytes) -> list[bytes]:
         self.searches += 1
+        self.indexes.add(index_id)
         result: list[bytes] = self._inner.search(index_id, name, token)
+        self.entries += len(result)
         return result
 
     def dump_dict(self, index_id: bytes, name: DictName) -> list[Pair]:
@@ -257,9 +266,50 @@ class Counting:
         self._inner.delete_index(index_id)
 
 
+Key = tuple[bytes, int, bytes]  # (vid, ts, data): one record
+
+
+def _point(
+    profile: Profile, counting: Counting, ask: Callable[[], set[Key]]
+) -> tuple[set[Key], list[float], dict[str, int]]:
+    """Run one query warmup + repeats times: its answer, timed samples and cloud counts."""
+    samples: list[float] = []
+    answer: set[Key] = set()
+    counts: dict[str, int] = {}
+    for rep in range(profile.warmup + profile.repeats):
+        counting.reset()
+        start = time.perf_counter()
+        answer = ask()
+        took = time.perf_counter() - start
+        if rep >= profile.warmup:
+            samples.append(took)
+        counts = {
+            "indexes_searched": len(counting.indexes),
+            "searches": counting.searches,
+            "entries_returned": counting.entries,
+            "payloads_fetched": counting.payloads,
+        }
+    return answer, samples, counts
+
+
+def _located(
+    query: LocationQuery, lo: int, hi: int, t2: int | None, lat: float, lon: float, r: float
+) -> set[Key]:
+    res = query.query(lo, hi, None, t2, lat, lon, r)
+    return {(row["vid"], row["ts"], row["data"]) for row in res.rows}
+
+
+def _filtered(
+    base: PCS, rsu_of: dict[Key, int], lo: int, hi: int, t2: int | None, s_ids: set[int]
+) -> set[Key]:
+    """The baseline: search the single partition, decrypt, keep records whose RSU is in S."""
+    got = base.query(lo, hi, None, t2)
+    return {(x.vid, x.ts, x.data) for x in got if rsu_of[(x.vid, x.ts, x.data)] in s_ids}
+
+
 def e7(profile: Profile, seed: int, folder: Path) -> Experiment:
     exp: Experiment = _b().Experiment(
-        "E7_location", "Location query latency vs r, against direct_ingest"
+        "E7_location", "Location query cost vs r, against direct_ingest filtered to S"
     )
     exp.backends.add("sqlite (in-process, on disk)")
     exp.seeds = {"simulation": seed, "queries": seed + 1}
@@ -280,6 +330,17 @@ def e7(profile: Profile, seed: int, folder: Path) -> Experiment:
     sim.pcs.build_all(force=True)
     sim.pcs.consolidate()
     now = sim.clock.ms()
+
+    # Ground truth: every live record, its RSU and its speed as stored
+    data_of = {(r.vid, r.seq): r.data for r in sim.reports}
+    with sim.state.reader() as db:
+        live = db.execute(
+            "SELECT vid, seq, ts, a, rsu_id FROM directory WHERE state = ?",
+            (RecordState.LIVE.value,),
+        ).fetchall()
+    truth = [((bytes(v), ts, data_of[(bytes(v), seq)]), a, rsu) for v, seq, ts, a, rsu in live]
+    rsu_of = {key: rsu for key, _, rsu in truth}
+
     gen = np.random.default_rng(seed + 1)
     lats = [s.lat for s in sim.layout.rsus]
     lons = [s.lon for s in sim.layout.rsus]
@@ -290,84 +351,99 @@ def e7(profile: Profile, seed: int, folder: Path) -> Experiment:
     ranges = [tuple(sorted(int(x) for x in gen.integers(0, cfg.m, 2))) for _ in points]
     l_ms = int(cfg.fresh_window * 1000)
     _b().progress(
-        f"    E7: {len(sim.reports)} records on a {profile.e7_grid}x{profile.e7_grid} grid, "
+        f"    E7: {len(truth)} records on a {profile.e7_grid}x{profile.e7_grid} grid, "
         f"{len(sim.state.manifest())} indexes"
     )
-    for r in profile.e7_r:
-        for window, t2 in (("past", now - l_ms - 1), ("present", None)):
-            samples: list[float] = []
-            touched, regions, searches, rows = [], [], [], []
-            for rep in range(profile.warmup + profile.repeats):
-                for (lat, lon), (lo, hi) in zip(points, ranges, strict=True):
-                    counting.searches = 0
-                    start = time.perf_counter()
-                    res = sim.query.query(lo, hi, None, t2, lat, lon, float(r))
-                    took = time.perf_counter() - start
-                    if rep >= profile.warmup:
-                        s = sim.query.select(lat, lon, float(r))
-                        samples.append(took)
-                        touched.append(len(s))
-                        regions.append(len({e.region_id for e in s}))
-                        searches.append(counting.searches)
-                        rows.append(len(res.rows))
-            exp.rows.append(
-                {
-                    "mode": "location",
-                    "window": window,
-                    "r_m": r,
-                    "mean_rsus_touched": round(float(np.mean(touched)), 2),
-                    "mean_regions": round(float(np.mean(regions)), 2),
-                    "mean_searches": round(float(np.mean(searches)), 1),
-                    "mean_rows": round(float(np.mean(rows)), 1),
-                    "median_ms": _b().ms(_b().median(samples)),
-                    "p95_ms": _b().ms(_b().p95(samples)),
-                    "samples": len(samples),
-                }
-            )
-            _b().progress(
-                f"    E7 r={r} {window}: median {_b().ms(_b().median(samples))} ms, "
-                f"{np.mean(touched):.1f} RSUs"
-            )
 
-    # The direct_ingest baseline: the same records in one partition, Phase 1 query
+    # The direct_ingest baseline: the same records in one partition
     base_cfg = phase1(b_max=cfg.b_max, s=cfg.s, delta_s=cfg.delta_s)
     exp.config(base_cfg)
     base_cloud = SQLiteStorage(folder / f"e7-base-cs-{tag}.sqlite")
     base_counting = Counting(base_cloud)
     base_state = PCSState(folder / f"e7-base-pcs-{tag}.sqlite")
     base = PCS(base_cfg, MasterKeys.generate(), base_state, base_counting, clock_ms=lambda: now)
-    records = [Record(r.vid, r.ts, r.speed, r.data) for r in sim.reports]
+    records = [Record(key[0], key[1], a, key[2]) for key, a, _ in truth]
     for i in range(0, len(records), 1024):
         base.insert_many(records[i : i + 1024])
     while base.build_batch() is not None:
         pass
     base.consolidate()
-    samples, searches, rows = [], [], []
-    for rep in range(profile.warmup + profile.repeats):
-        for lo, hi in ranges:
-            base_counting.searches = 0
-            start = time.perf_counter()
-            result = base.query(lo, hi)
-            took = time.perf_counter() - start
-            if rep >= profile.warmup:
-                samples.append(took)
-                searches.append(base_counting.searches)
-                rows.append(len(result))
-    exp.rows.append(
-        {
-            "mode": "direct_ingest",
-            "window": "all",
-            "r_m": "",
-            "mean_rsus_touched": "",
-            "mean_regions": 1,
-            "mean_searches": round(float(np.mean(searches)), 1),
-            "mean_rows": round(float(np.mean(rows)), 1),
-            "median_ms": _b().ms(_b().median(samples)),
-            "p95_ms": _b().ms(_b().p95(samples)),
-            "samples": len(samples),
-        }
-    )
-    _b().progress(f"    E7 direct_ingest: median {_b().ms(_b().median(samples))} ms")
+    _b().progress(f"    E7 baseline: {len(base_state.manifest())} indexes in one partition")
+
+    for r in profile.e7_r:
+        for window, t2 in (("past", now - l_ms - 1), ("present", None)):
+            per_mode: dict[str, list[dict[str, Any]]] = {"location": [], "direct_ingest": []}
+            samples_of: dict[str, list[float]] = {"location": [], "direct_ingest": []}
+            for p, ((lat, lon), (lo, hi)) in enumerate(zip(points, ranges, strict=True)):
+                s = sim.query.select(lat, lon, float(r))
+                s_ids = {e.rsu_id for e in s}
+                expected = {
+                    key
+                    for key, a, rsu in truth
+                    if rsu in s_ids and lo <= a <= hi and (t2 is None or key[1] <= t2)
+                }
+
+                located = partial(_located, sim.query, lo, hi, t2, lat, lon, float(r))
+                filtered = partial(_filtered, base, rsu_of, lo, hi, t2, s_ids)
+                for mode, ask, store in (
+                    ("location", located, counting),
+                    ("direct_ingest", filtered, base_counting),
+                ):
+                    answer, samples, counts = _point(profile, store, ask)
+                    samples_of[mode] += samples
+                    row = {
+                        "scope": "point",
+                        "mode": mode,
+                        "window": window,
+                        "r_m": r,
+                        "point": p,
+                        "lat": round(lat, 6),
+                        "lon": round(lon, 6),
+                        "lo": lo,
+                        "hi": hi,
+                        "rsus_in_s": len(s),
+                        "regions": len({e.region_id for e in s}),
+                        **counts,
+                        "rows_returned": len(answer),
+                        "true_results": len(expected),
+                        "correct": answer == expected,
+                        "median_ms": _b().ms(_b().median(samples)),
+                        "p95_ms": _b().ms(_b().p95(samples)),
+                        "samples": len(samples),
+                    }
+                    exp.rows.append(row)
+                    per_mode[mode].append(row)
+            for mode, rows in per_mode.items():
+
+                def mean(col: str, rows: list[dict[str, Any]] = rows) -> float:
+                    return round(float(np.mean([x[col] for x in rows])), 1)
+
+                samples = samples_of[mode]
+                exp.rows.append(
+                    {
+                        "scope": "radius",
+                        "mode": mode,
+                        "window": window,
+                        "r_m": r,
+                        "points": len(rows),
+                        "mean_rsus_in_s": mean("rsus_in_s"),
+                        "mean_regions": mean("regions"),
+                        "mean_indexes_searched": mean("indexes_searched"),
+                        "mean_searches": mean("searches"),
+                        "mean_entries_returned": mean("entries_returned"),
+                        "mean_payloads_fetched": mean("payloads_fetched"),
+                        "mean_rows_returned": mean("rows_returned"),
+                        "mean_true_results": mean("true_results"),
+                        "all_correct": all(x["correct"] for x in rows),
+                        "median_ms": _b().ms(_b().median(samples)),
+                        "p95_ms": _b().ms(_b().p95(samples)),
+                        "samples": len(samples),
+                    }
+                )
+                _b().progress(
+                    f"    E7 r={r} {window} {mode}: median {_b().ms(_b().median(samples))} ms, "
+                    f"{mean('payloads_fetched')} payloads, {mean('true_results')} true results"
+                )
     base_state.close()
     base_cloud.close()
     sim.close()
@@ -375,23 +451,37 @@ def e7(profile: Profile, seed: int, folder: Path) -> Experiment:
     _b().remove_run_files(folder, tag)
 
     exp.columns = {
-        "mode": "location: P2 §8 query; direct_ingest: the same records in one partition, "
-        "Phase 1 query (no location)",
-        "window": "past: t2 before now - L, no RSU is read; present: t2 open, every RSU in S "
+        "scope": "point: one query point (CSV only); radius: the mean over the points of one "
+        "radius and window (in SUMMARY.md)",
+        "mode": "location: the P2 §8 query over the regions of S; direct_ingest: the same "
+        "records in one partition, searched by the Phase 1 query, decrypted, then filtered to "
+        "the records whose RSU is in S (the same question)",
+        "window": "past: t2 = now - L - 1 ms, no RSU is read; present: t2 open, every RSU in S "
         "is read (their buffers are empty after the drain, so this is the read's overhead)",
         "r_m": "query radius, metres",
-        "mean_rsus_touched": "|S|: RSUs within r + coverage",
-        "mean_searches": "cloud search calls per query",
-        "mean_rows": "rows returned",
-        "median_ms": "wall-clock latency, in-process, cloud on SQLite",
+        "rsus_in_s": "|S|: RSUs within r + coverage of the point",
+        "indexes_searched": "distinct cloud indexes searched",
+        "searches": "cloud search calls",
+        "entries_returned": "rids the searches returned",
+        "payloads_fetched": "payloads fetched from the cloud and decrypted; a location "
+        "query also answers from PCS staging buffers (records not yet in an index), which "
+        "need no fetch, so it can be below true_results",
+        "rows_returned": "rows in the answer",
+        "true_results": "live records with RSU in S, speed in [lo, hi] and ts <= t2, from the "
+        "PCS directory",
+        "correct": "the answer equals the true results (all_correct: for every point)",
+        "median_ms": "wall-clock latency, in-process, cloud on SQLite; for direct_ingest it "
+        "includes the filter to S",
     }
     exp.notes = [
         f"{profile.e7_grid} x {profile.e7_grid} grid (500 m spacing, 300 m coverage), "
         f"{profile.e7_vehicles} vehicles, {profile.e7_horizon_s:.0f} simulated seconds, "
         f"then everything built and merged; {profile.e7_queries} random points and speed "
-        "ranges per radius.",
-        "The baseline answers the speed range over every record; a location query only over "
-        "the regions it touches, so it returns fewer rows.",
+        "ranges, the same at every radius and for both modes.",
+        "Both modes answer the same question: records whose RSU is in S. The baseline fetches "
+        "and decrypts every record in the speed range, then drops those outside S; the "
+        "location query searches only the regions of S. Per-point rows are in the CSV "
+        "(scope = point).",
     ]
     exp.summary_columns = SUMMARY_COLUMNS["E7_location"]
     return exp
@@ -419,6 +509,53 @@ def _sealed_traffic(
     return out, keys
 
 
+TIMED_SEPARATE = (
+    "ingest_s: every record ingested, nothing built in between; then build_s: every staged "
+    "record built into indexes; merges not run, not timed"
+)
+TIMED_E2 = (
+    "E2 ingest_total: a stream of batches; per batch, ingest, build everything staged, then "
+    "consolidate (merges cascade); all three timed and summed; median over repeats"
+)
+
+
+class _Phase2Ingest:
+    """A fresh PCS with an Ingest over it, every vehicle and RSU registered."""
+
+    def __init__(
+        self, cfg: Config, folder: Path, key: HpkePrivateKey, vkeys: dict[bytes, bytes],
+        rsus: Sequence[int], now_ms: int,
+    ) -> None:  # fmt: skip
+        self.tag = uuid.uuid4().hex[:8]
+        self.folder = folder
+        self.state = PCSState(folder / f"e8-pcs-{self.tag}.sqlite")
+        self.cloud = SQLiteStorage(folder / f"e8-cs-{self.tag}.sqlite")
+        self.pcs = PCS(cfg, MasterKeys.generate(), self.state, self.cloud, clock_ms=lambda: now_ms)
+        reg = Registry(self.state)
+        for vid, pub in vkeys.items():
+            reg.register_vehicle(vid, pub)
+        self.entries: dict[int, RsuEntry] = {}
+        for r in rsus:
+            reg.register_rsu(r, 12.9 + r / 100, 77.5, 300.0, r)
+            e = reg.rsu(r)
+            assert e is not None
+            self.entries[r] = e
+        self.ingest = Ingest(self.pcs, self.state, reg, key)
+
+    def flush(self, rsu: int, wires: Sequence[bytes]) -> None:
+        self.ingest.flush(self.entries[rsu], rsu, uuid.uuid4().bytes, wires)
+
+    def close(self) -> None:
+        self.state.close()
+        self.cloud.close()
+        _b().remove_run_files(self.folder, self.tag)
+
+
+def _build_everything(pcs: PCS) -> None:
+    while pcs.build_all(force=True):
+        pass
+
+
 def e8(profile: Profile, seed: int, folder: Path) -> Experiment:
     exp: Experiment = _b().Experiment(
         "E8_ingest", "Ingest throughput vs build workers; envelope cost"
@@ -430,64 +567,6 @@ def e8(profile: Profile, seed: int, folder: Path) -> Experiment:
     key = HpkePrivateKey.generate()
     _b().progress(f"    E8: sealing {n} envelopes for {regions} regions")
     traffic, vkeys = _sealed_traffic(n, regions, 8, key, now_ms)
-
-    for workers in profile.e8_workers:
-        cfg = p2_config(build_workers=workers, b_max=max(256, n // regions // 4), n_min=8, k_min=3)
-        exp.config(cfg)
-        tag = uuid.uuid4().hex[:8]
-        state = PCSState(folder / f"e8-pcs-{tag}.sqlite")
-        cloud = SQLiteStorage(folder / f"e8-cs-{tag}.sqlite")
-        pcs = PCS(cfg, MasterKeys.generate(), state, cloud, clock_ms=lambda: now_ms)
-        reg = Registry(state)
-        for vid, pub in vkeys.items():
-            reg.register_vehicle(vid, pub)
-        entries = {}
-        for r in traffic:
-            reg.register_rsu(r, 12.9 + r / 100, 77.5, 300.0, r)
-            e = reg.rsu(r)
-            assert e is not None
-            entries[r] = e
-        ingest = Ingest(pcs, state, reg, key)
-        start = time.perf_counter()
-        for r, wires in traffic.items():
-            for i in range(0, len(wires), 256):
-                fid = uuid.uuid4().bytes
-                ingest.flush(entries[r], r, fid, wires[i : i + 256])
-        flush_s = time.perf_counter() - start
-        start = time.perf_counter()
-        while pcs.build_all(force=True):
-            pass
-        build_s = time.perf_counter() - start
-        indexes = len(state.manifest())
-        exp.rows.append(
-            {
-                "part": "throughput",
-                "path": "phase2",
-                "build_workers": workers,
-                "records": n,
-                "regions": regions,
-                "indexes": indexes,
-                "ingest_s": round(flush_s, 2),
-                "build_s": round(build_s, 2),
-                "records_per_s": round(n / (flush_s + build_s), 1),
-                "build_records_per_s": round(n / build_s, 1),
-            }
-        )
-        _b().progress(
-            f"    E8 workers={workers}: {round(n / (flush_s + build_s))} records/s "
-            f"(ingest {flush_s:.1f} s, build {build_s:.1f} s)"
-        )
-        state.close()
-        cloud.close()
-        _b().remove_run_files(folder, tag)
-
-    # Phase 1: the DO insert path, one partition
-    cfg1 = phase1(b_max=max(256, n // regions // 4))
-    exp.config(cfg1)
-    tag = uuid.uuid4().hex[:8]
-    state = PCSState(folder / f"e8-p1-pcs-{tag}.sqlite")
-    cloud = SQLiteStorage(folder / f"e8-p1-cs-{tag}.sqlite")
-    pcs = PCS(cfg1, MasterKeys.generate(), state, cloud, clock_ms=lambda: now_ms)
     gen = np.random.default_rng(7)
     recs = [
         Record(
@@ -498,6 +577,67 @@ def e8(profile: Profile, seed: int, folder: Path) -> Experiment:
         )
         for _ in range(n)
     ]
+    b_max = max(256, n // regions // 4)
+
+    def throughput_row(
+        path: str, workers: int, timed: str, indexes: int, ingest_s: float, build_s: float,
+        merge_s: float | None, samples: int,
+    ) -> dict[str, Any]:  # fmt: skip
+        total = ingest_s + build_s + (merge_s or 0.0)
+        return {
+            "part": "throughput",
+            "path": path,
+            "timed": timed,
+            "build_workers": workers,
+            "records": n,
+            "regions": regions if path == "phase2" else 1,
+            "indexes": indexes,
+            "ingest_s": round(ingest_s, 2),
+            "build_s": round(build_s, 2),
+            "merge_s": "" if merge_s is None else round(merge_s, 2),
+            "records_per_s": round(n / total, 1),
+            "us_per_record": round(total / n * 1e6, 1),
+            "samples": samples,
+        }
+
+    # 1. Ingest everything, then build everything (no merges)
+    for workers in profile.e8_workers:
+        cfg = p2_config(build_workers=workers, b_max=b_max, n_min=8, k_min=3)
+        exp.config(cfg)
+        run = _Phase2Ingest(cfg, folder, key, vkeys, list(traffic), now_ms)
+        start = time.perf_counter()
+        for r, wires in traffic.items():
+            for i in range(0, len(wires), 256):
+                run.flush(r, wires[i : i + 256])
+        flush_s = time.perf_counter() - start
+        start = time.perf_counter()
+        _build_everything(run.pcs)
+        build_s = time.perf_counter() - start
+        exp.rows.append(
+            throughput_row(
+                "phase2",
+                workers,
+                "separate",
+                len(run.state.manifest()),
+                flush_s,
+                build_s,
+                None,
+                1,
+            )
+        )
+        _b().progress(
+            f"    E8 workers={workers}: {round(n / (flush_s + build_s))} records/s "
+            f"(ingest {flush_s:.1f} s, build {build_s:.1f} s)"
+        )
+        run.close()
+
+    # b_max above n, so insert_many never reaches the B_max trigger (P1 7.1 step 6)
+    cfg1 = phase1(b_max=n + 1)
+    exp.config(cfg1)
+    tag = uuid.uuid4().hex[:8]
+    state = PCSState(folder / f"e8-p1-pcs-{tag}.sqlite")
+    cloud = SQLiteStorage(folder / f"e8-p1-cs-{tag}.sqlite")
+    pcs = PCS(cfg1, MasterKeys.generate(), state, cloud, clock_ms=lambda: now_ms)
     start = time.perf_counter()
     for i in range(0, n, 256):
         pcs.insert_many(recs[i : i + 256])
@@ -507,23 +647,83 @@ def e8(profile: Profile, seed: int, folder: Path) -> Experiment:
         pass
     build_s = time.perf_counter() - start
     exp.rows.append(
-        {
-            "part": "throughput",
-            "path": "phase1",
-            "build_workers": 1,
-            "records": n,
-            "regions": 1,
-            "indexes": len(state.manifest()),
-            "ingest_s": round(ins_s, 2),
-            "build_s": round(build_s, 2),
-            "records_per_s": round(n / (ins_s + build_s), 1),
-            "build_records_per_s": round(n / build_s, 1),
-        }
+        throughput_row("phase1", 1, "separate", len(state.manifest()), ins_s, build_s, None, 1)
     )
     _b().progress(f"    E8 phase1: {round(n / (ins_s + build_s))} records/s")
     state.close()
     cloud.close()
     _b().remove_run_files(folder, tag)
+
+    # 2. E2's ingest_total: batches of e2_ingest_batch records, each ingested, built and
+    #    consolidated, as the scheduler would; s = 4 and b_max as in E2 (phase1() defaults)
+    batch = profile.e2_ingest_batch
+    flushes = [  # round robin over the RSUs, 256 envelopes per flush, in arrival order
+        (r, traffic[r][i : i + 256])
+        for i in range(0, max(len(w) for w in traffic.values()), 256)
+        for r in traffic
+        if traffic[r][i : i + 256]
+    ]
+    per_batch = max(1, batch // 256)
+    e2_cfg2 = p2_config(build_workers=1, b_max=Config().b_max, n_min=8, k_min=3)
+    e2_cfg1 = phase1()
+    exp.config(e2_cfg2)
+    exp.config(e2_cfg1)
+    batches2 = [flushes[j : j + per_batch] for j in range(0, len(flushes), per_batch)]
+    batches1 = [recs[i : i + batch] for i in range(0, n, batch)]
+    for path in ("phase2", "phase1"):
+        spent_runs: list[dict[str, float]] = []
+        indexes = 0
+        for rep in range(profile.warmup + profile.repeats):
+            spent = {"ingest": 0.0, "build": 0.0, "merge": 0.0}
+            if path == "phase2":
+                run = _Phase2Ingest(e2_cfg2, folder, key, vkeys, list(traffic), now_ms)
+                pcs, state = run.pcs, run.state
+            else:
+                tag = uuid.uuid4().hex[:8]
+                state = PCSState(folder / f"e8-p1-pcs-{tag}.sqlite")
+                cloud = SQLiteStorage(folder / f"e8-p1-cs-{tag}.sqlite")
+                pcs = PCS(e2_cfg1, MasterKeys.generate(), state, cloud, clock_ms=lambda: now_ms)
+            for j in range(len(batches2) if path == "phase2" else len(batches1)):
+                t0 = time.perf_counter()
+                if path == "phase2":
+                    for r, wires in batches2[j]:
+                        run.flush(r, wires)
+                else:
+                    pcs.insert_many(batches1[j])
+                t1 = time.perf_counter()
+                _build_everything(pcs)
+                t2 = time.perf_counter()
+                pcs.consolidate()
+                t3 = time.perf_counter()
+                spent["ingest"] += t1 - t0
+                spent["build"] += t2 - t1
+                spent["merge"] += t3 - t2
+            indexes = len(state.manifest())
+            if path == "phase2":
+                run.close()
+            else:
+                state.close()
+                cloud.close()
+                _b().remove_run_files(folder, tag)
+            if rep >= profile.warmup:
+                spent_runs.append(spent)
+        best = sorted(spent_runs, key=lambda x: sum(x.values()))[len(spent_runs) // 2]
+        exp.rows.append(
+            throughput_row(
+                path,
+                1,
+                "e2_ingest_total",
+                indexes,
+                best["ingest"],
+                best["build"],
+                best["merge"],
+                len(spent_runs),
+            )
+        )
+        _b().progress(
+            f"    E8 {path} (E2 ingest_total): {round(n / sum(best.values()))} records/s, "
+            f"{sum(best.values()) / n * 1e6:.1f} us per record"
+        )
 
     # The cost of one envelope
     v = Vehicle(b"E0000000", SigningKey.generate(), key.public_bytes(), Config())
@@ -565,16 +765,33 @@ def e8(profile: Profile, seed: int, folder: Path) -> Experiment:
 
     exp.columns = {
         "part": "throughput | envelope",
-        "path": "phase2: flushes of 256 envelopes through Ingest, then per-region builds; "
-        "phase1: the DO insert path in chunks of 256, then builds",
-        "ingest_s": "flush handling (open, verify, chain, stage, commit) or DO inserts",
-        "build_s": "every region built (force_batch), each with up to build_workers at once",
-        "records_per_s": "records / (ingest_s + build_s)",
+        "path": "phase2: sealed envelopes in flushes of 256 through Ingest (7.1, 7.2), "
+        "per-region builds (7.3); phase1: the DO insert path (insert_many), one partition",
+        "timed": f"separate: {TIMED_SEPARATE}. e2_ingest_total: {TIMED_E2}",
+        "ingest_s": "flush handling (HPKE open, signature, chain, stage, commit, acks) or "
+        "DO inserts",
+        "build_s": "building every staged record (force_batch until nothing is left), with "
+        "up to build_workers regions at once",
+        "merge_s": "consolidate after each batch (e2_ingest_total only)",
+        "records_per_s": "records / (ingest_s + build_s + merge_s)",
+        "us_per_record": "(ingest_s + build_s + merge_s) / records, microseconds; for "
+        "e2_ingest_total this is E2's ingest_total",
         "op": "seal: sign + HPKE seal (vehicle); open_and_verify: 7.2 steps 1-2 at the PCS",
     }
     exp.notes = [
         f"{n} records over {regions} regions (8 vehicles each); PCS state and cloud on SQLite "
-        "on the work directory. Envelopes are sealed before timing starts.",
+        "on the work directory. Envelopes are sealed and Phase 1 records made before timing "
+        "starts; sealing is not timed.",
+        f"timed = separate: {TIMED_SEPARATE}. One run per row. phase2: b_max = {b_max}; "
+        "flush handling never builds. phase1: b_max = records + 1, because insert_many builds "
+        "as soon as staging reaches b_max (P1 7.1 step 6), which would put build time "
+        "inside ingest_s; the build then makes one index of every record.",
+        f"timed = e2_ingest_total: {TIMED_E2}. Batches of {batch} records "
+        f"({per_batch} flushes of 256, round robin over the RSUs, for phase2); s = 4 and "
+        "b_max = 2^20 as in E2, so no build happens inside ingest; build_workers = 1; "
+        "the row is the run with the median total of "
+        f"{profile.repeats} after {profile.warmup} warm-up. Same definition as E2's "
+        "ingest_total, so the two paths and E2 compare directly.",
         "Build workers run in threads; the scheme's AES, HMAC and HKDF calls are short, so "
         "the Python interpreter lock limits how much parallel builds can gain.",
         f"Payload header {PAYLOAD_HEADER_LEN} bytes; envelope {envelope.W_ENV} bytes.",
@@ -605,22 +822,30 @@ SUMMARY_COLUMNS: dict[str, list[str]] = {
         "mode",
         "window",
         "r_m",
-        "mean_rsus_touched",
+        "mean_rsus_in_s",
         "mean_regions",
+        "mean_indexes_searched",
         "mean_searches",
-        "mean_rows",
+        "mean_entries_returned",
+        "mean_payloads_fetched",
+        "mean_rows_returned",
+        "mean_true_results",
+        "all_correct",
         "median_ms",
         "p95_ms",
     ],
     "E8_ingest": [
         "part",
         "path",
+        "timed",
         "build_workers",
         "records",
         "indexes",
         "ingest_s",
         "build_s",
+        "merge_s",
         "records_per_s",
+        "us_per_record",
         "op",
         "median_us",
         "p95_us",

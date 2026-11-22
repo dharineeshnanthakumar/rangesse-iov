@@ -1,4 +1,4 @@
-# Range-SSE Phase 2 Protocol Specification (v0.1.2)
+# Range-SSE Phase 2 Protocol Specification (v0.1.3)
 
 Nov 21, 2026 · @Saran Prithvick
 
@@ -154,7 +154,7 @@ The PCS accepts flushes from RSUs, checks every envelope, records the result dur
    1. If seq > 1 and (vid, seq − 1) is in the chain table, prev\_hash must equal its record\_hash. Otherwise raise alarm `CHAIN_BREAK` and ack REJECTED.
    2. If (vid, seq − 1) is missing, store the expectation (vid, seq) → prev\_hash, and open a gap for every missing seq between the vehicle's highest seq and this one. More than 1,024 missing seqs: raise alarm `GAP_TOO_LARGE` and ack REJECTED.
    3. If an expectation exists for (vid, seq + 1), this record's record\_hash must match it. Otherwise raise alarm `CHAIN_BREAK`; the envelope is still processed.
-   4. Close the gap for (vid, seq) if one is open.
+   4. Close the gap for (vid, seq) if one is open. After reset\_vehicle\_chain(vid, next\_seq), an envelope with seq < next\_seq that was never ingested is acked REJECTED and not recorded (#60).
 7. **RECORD content:** ts within \[now − T\_late, now + T\_skew\]. Otherwise ack REJECTED. Clamp speed as in P1 §7.1.
 8. **Apply:**
    - RECORD: assign handle and rid (P1 §7.1). Write the directory entry with vid, seq and region\_id = the region of the forwarding RSU. Append the tuple and payload to that region's staging buffer. Ack ACCEPTED with the handle.
@@ -171,7 +171,7 @@ The PCS keeps one staging buffer per region; it is the P1 open buffer, split by 
 - The **chunk** is the oldest min(B\_max, all) tuples, extended to the shortest qualifying prefix when that prefix is longer. B\_max is therefore a soft cap.
 - The region **builds** the chunk when the chunk qualifies and either Delta has passed since the region's last build (since its first staged tuple, if it has never built) or the buffer holds at least B\_max tuples.
 - If the buffer holds B\_max tuples or more and no prefix qualifies (for example, one vehicle flooding a quiet RSU), raise alarm `STAGING_OVERFLOW` once for that region until it clears.
-- force\_batch, the B\_max trigger and every other path use this same rule. No path may build a chunk that does not qualify.
+- force\_batch, the B\_max trigger and every other path use this same rule. force\_batch skips only the timing condition (#58). No path may build a chunk that does not qualify. Each region's last-build time is stored in the PCS database, so the Delta timer survives a restart (#61).
 
 When the thresholds are met, this is the Phase 1 rule exactly.
 
@@ -184,6 +184,8 @@ The build is P1 §7.3 with region\_id added to the manifest entry.
 ### 7.4 Consolidation
 
 P1 §7.5, applied per region. Only indexes with the same region\_id are merged, and the threshold s applies per region and level.
+
+**Cancellation is optional (#59).** After P1 §7.5 step 4, check whether the surviving tuples qualify (7.3). If they do, cancel and purge as in P1. If they do not, cancel nothing in this merge: keep every INS and DEL pair in the merged index and leave the purge set empty. Delete-wins still hides those records from every query. The merged index then qualifies, because it is the union of qualifying indexes with nothing removed, and the cloud sees an ordinary merge. Deleted payloads stay on the cloud until a later merge can cancel them, unless immediate\_purge removed them already.
 
 ## 8. Query
 
@@ -344,3 +346,5 @@ Phase 2 is done when every test below passes in both I1 modes and both routing m
 | v0.1 | First Phase 2 specification | All |
 
 v0.1.2: dummy acks for refused envelopes, and max\_resends on the vehicle; §11 lists failed flushes and identical resubmissions (#57). Sections 5.1, 5.2, 7.2, 11 and 13.
+
+v0.1.3: force\_batch skips only timing (#58); optional cancellation keeps merged indexes qualifying (#59); envelopes below a reset point (#60); Delta timers persisted (#61). Sections 7.2, 7.3 and 7.4.

@@ -1,4 +1,4 @@
-# Range-SSE Phase 2 Protocol Specification (v0.1.5)
+# Range-SSE Phase 2 Protocol Specification (v0.1.6)
 
 Nov 21, 2026 · @Saran Prithvick
 
@@ -64,7 +64,7 @@ The PCS gains one HPKE key pair; each vehicle has one Ed25519 key pair. All Phas
 
 **Vehicle registry** (PCS): vid (8 bytes) → (Ed25519 public key, status ACTIVE or REVOKED, registered\_at). Revoking sets REVOKED; every later envelope from that vid is rejected. Records already ingested are kept unless deleted.
 
-**RSU registry** (PCS): rsu\_id (uint32) → (address, latitude, longitude, coverage radius in metres, region\_id, hash of the RSU's bearer token). The PCS's own fetch token for each RSU is a secret and is kept in a separate token file, not in the registry (#62). In Phase 2 every RSU has its own region, region\_id = rsu\_id, but the code must read region\_id from this table and never assume the two are equal.
+**RSU registry** (PCS): rsu\_id (uint32) → (address, latitude, longitude, coverage radius in metres, region\_id, hash of the RSU's bearer token). Each RSU also has its own fetch token, which the PCS presents only to that RSU. The PCS keeps an rsu\_id → fetch token map in a separate secret file, not in the registry, and each RSU stores only the hash of its own (#62, #67). A compromised RSU therefore cannot read other RSUs' buffers. In Phase 2 every RSU has its own region, region\_id = rsu\_id, but the code must read region\_id from this table and never assume the two are equal.
 
 ## 5. Encodings
 
@@ -130,7 +130,7 @@ An RSU stores and forwards opaque, fixed-size envelopes and acks, and never pars
 5. **Ack collection:** a vehicle asks for the ack of a digest and gets the 93-byte ack, or "not yet".
 6. **fetch\_unsent:** the PCS asks for every envelope still held, both waiting and in an unacknowledged flush. The RSU returns all of them in random order. It may not filter or select.
 
-**RSU trace:** like the cloud's trace in Phase 1, the RSU logs everything it sees, one JSON line per event: time, event (submit, ack\_request, flush\_sent, flush\_acked, fetch\_unsent), the digests involved, counts, sizes, and, in simulation, the submitting vehicle's session id. This trace is the RSU's adversary view, and it is checked against Section 11.
+**RSU trace:** like the cloud's trace in Phase 1, the RSU logs everything it sees, one JSON line per event: time, event (submit, ack\_request, flush\_sent, flush\_acked, flush\_failed, fetch\_unsent), the digests involved, counts, sizes, and, in simulation, the submitting vehicle's session id. This trace is the RSU's adversary view, and it is checked against Section 11.
 
 ## 7. PCS ingest and batching
 
@@ -175,7 +175,7 @@ The PCS keeps one staging buffer per region; it is the P1 open buffer, split by 
 
 When the thresholds are met, this is the Phase 1 rule exactly.
 
-Up to build\_workers regions may build at the same time; each region has its own closing buffer and build lock (#55).
+Up to build\_workers regions' dictionaries are built at the same time, in a process pool. Choosing chunks, sealing and uploading payloads, uploading dictionaries and committing stay in the main process, one region at a time. Each region has its own closing buffer and build lock, and a build pass takes the locks in region-id order (#55, #65).
 
 The build is P1 §7.3 with region\_id added to the manifest entry.
 
@@ -241,7 +241,7 @@ Four new interfaces, plus admin calls. The PCS-to-cloud storage API is unchanged
 | PCS → RSU | fetch\_unsent | none | every held envelope, random order | PCS bearer token |
 | DU → PCS | query | lo, hi, t1, t2, lat, lon, r, fields | rows, incomplete\_rsus, as\_of | DU bearer token, ACL |
 
-**Admin** (loopback and token, as in P1): register\_vehicle (vid, public key), revoke\_vehicle (vid), register\_rsu (rsu\_id, address, lat, lon, coverage radius, region\_id; returns the RSU's token), list\_alarms, delete\_by\_vid, reset\_vehicle\_chain (vid, next\_seq: sets the vehicle's expected next seq, closes its open gaps and expectations, and logs the reset as an alarm; #46), and the Phase 1 admin calls.
+**Admin** (loopback and token, as in P1): register\_vehicle (vid, public key), revoke\_vehicle (vid), register\_rsu (rsu\_id, address, lat, lon, coverage radius, region\_id; returns the RSU's flush token and the PCS's fetch token for that RSU), list\_alarms, delete\_by\_vid, reset\_vehicle\_chain (vid, next\_seq: sets the vehicle's expected next seq, closes its open gaps and expectations, and logs the reset as an alarm; #46), and the Phase 1 admin calls.
 
 **Phase 1 interfaces kept for comparison:** the Phase 1 DO insert and the location-free query stay available behind a config flag, `direct_ingest`, off by default. They give E7 and E8 a Phase 1 baseline on the same code. When the flag is on, a Phase 1 query searches every region. Direct inserts go to one reserved region with no RSU and have no seq (NULL in the directory). The Phase 1 test suite runs with direct\_ingest on and n\_min = k\_min = 1 (#48).
 
@@ -352,3 +352,5 @@ v0.1.3: force\_batch skips only timing (#58); optional cancellation keeps merged
 v0.1.4: RSU addresses in the registry (#62); lowest rsu\_id for duplicate unsent copies (#63). Sections 4, 8 and 10.
 
 v0.1.5: 501 when an RSU in range has no address (#62); tail losses detected on the vehicle's next transmission (#64). Sections 8, 13 and 14.
+
+v0.1.6: build\_workers parallelises dictionary building only (#65); flush\_failed in the RSU trace (#66); per-RSU fetch tokens (#67). Sections 4, 6, 7.3 and 10.

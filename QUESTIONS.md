@@ -300,6 +300,7 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     build. *Reading for now:* a forced build (admin force_batch, Phase 1 `build_batch()`) skips only the timing
     condition (Delta or B_max). The chunk must still qualify; no path builds one that does not.
     (`rangesse/pcs/batching.py` `decide`, `rangesse/pcs/core.py` `build_all`)
+    *Resolution:* accepted as read; spec v0.1.3 §7.3.
 59. **[Resolved]** **Merges can break the n_min / k_min invariant (P2 §7.3 invariant vs §7.4).** A merge drops cancelled
     INS/DEL pairs, so s qualifying indexes can merge into one with fewer than n_min tuples or k_min vids, and §7.3
     says every index on the cloud qualifies. *Reading for now:*

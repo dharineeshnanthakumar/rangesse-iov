@@ -109,6 +109,11 @@ class Vehicle:
         self.undelivered: dict[int, Pending] = {}  # seq -> envelope given up on
 
     @property
+    def public_key(self) -> bytes:
+        """The vehicle's Ed25519 public key, as registered with the PCS."""
+        return self._key.public_bytes()
+
+    @property
     def next_seq(self) -> int:
         return self._next_seq
 

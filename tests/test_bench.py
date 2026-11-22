@@ -70,6 +70,7 @@ def test_quick_profile_smoke(tmp_path: Path) -> None:
     """The whole --quick run: every experiment writes its CSV, metadata and summary table."""
     assert bench.main(["--quick", "--out", str(tmp_path)]) == 0
     ids = ["E1_storage", "E2_build", "E3_query", "E4_fetch", "E5_tradeoffs"]
+    ids += ["E6_freshness", "E7_location", "E8_ingest"]
     summary = (tmp_path / "SUMMARY.md").read_text()
     assert "localhost" in summary
     for exp_id in ids:
@@ -95,6 +96,28 @@ def test_quick_profile_smoke(tmp_path: Path) -> None:
     assert {r["workload"] for r in e4} >= {"uniform", "realistic", "fixed_width_10"}
     live_only = [r for r in e4 if r["fetch_policy"] == "live_only" and r["overhead"]]
     assert all(float(r["overhead"]) == 1.0 for r in live_only)
+
+    # Phase 2 (P2 §13.3)
+    e6 = read_rows(tmp_path / "E6_freshness.csv")
+    assert {r["part"] for r in e6} == {"freshness", "staging", "first_index"}
+    fresh = {
+        (r["T_s"], r["mode"]): float(r["median_age_s"]) for r in e6 if r["part"] == "freshness"
+    }
+    assert all(fresh[(t, "rsu_reads")] <= fresh[(t, "pcs_only")] for t, _ in fresh)
+    biggest_t = max(fresh, key=lambda k: float(k[0]))[0]
+    assert fresh[(biggest_t, "pcs_only")] > fresh[(biggest_t, "rsu_reads")]
+    e7 = read_rows(tmp_path / "E7_location.csv")
+    assert {r["mode"] for r in e7} == {"location", "direct_ingest"}
+    location = [r for r in e7 if r["mode"] == "location"]
+    assert {r["window"] for r in location} == {"past", "present"}
+    touched = [float(r["mean_rsus_touched"]) for r in location if r["window"] == "past"]
+    assert touched == sorted(touched) and touched[0] < touched[-1]  # more RSUs as r grows
+    e8 = read_rows(tmp_path / "E8_ingest.csv")
+    workers = {r["build_workers"] for r in e8 if r.get("path") == "phase2"}
+    assert workers == {"1", "2", "4", "8"}
+    assert {r["path"] for r in e8 if r["part"] == "throughput"} == {"phase1", "phase2"}
+    ops = {r["op"] for r in e8 if r["part"] == "envelope"}
+    assert ops == {"seal", "open_and_verify", "hpke_open", "ed25519_verify", "record_hash"}
 
     # --summarize rebuilds the same SUMMARY.md from the files, and includes RUN_NOTES.md
     original = (tmp_path / "SUMMARY.md").read_text()

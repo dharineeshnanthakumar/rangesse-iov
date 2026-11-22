@@ -1,0 +1,173 @@
+"""Phase 2 trace export (P2 §11): per-RSU and cloud adversary views, built each from its own
+trace and never merged, and the ground truth with regions, RSUs and query points."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from rangesse.config import Config
+from rangesse.eval import trace_export
+from rangesse.rsu.trace import TRACE_FIELDS
+from rangesse.sim.simulation import SimSettings
+
+
+@pytest.fixture(scope="module")
+def export(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    out = tmp_path_factory.mktemp("p2export")
+    cfg = Config(n_min=8, k_min=3, b_max=64)
+    trace_export.run_phase2(out, cfg, SimSettings(vehicles=8, seed=4), 300.0, 25, seed=4)
+    yield out
+
+
+def load(path: Path) -> Any:
+    return json.loads(path.read_text())
+
+
+def rsu_dirs(out: Path) -> list[Path]:
+    return sorted((out / "adversary").glob("rsu_*"))
+
+
+def test_layout(export: Path) -> None:
+    adversary = sorted(p.name for p in (export / "adversary").iterdir())
+    assert adversary == ["cloud"] + [f"rsu_{i}" for i in range(1, 10)]
+    assert sorted(p.name for p in (export / "adversary" / "cloud").iterdir()) == [
+        "adversary_view.json",
+        "cs_trace.jsonl",
+    ]
+    for d in rsu_dirs(export):
+        assert sorted(p.name for p in d.iterdir()) == ["adversary_view.json", "rsu_trace.jsonl"]
+    assert [p.name for p in (export / "ground_truth").iterdir()] == ["ground_truth.json"]
+    assert not (export / "work").exists()
+
+
+def test_each_rsu_view_comes_from_its_own_trace_only(export: Path) -> None:
+    for d in rsu_dirs(export):
+        rsu_id = int(d.name.split("_")[1])
+        view = load(d / "adversary_view.json")
+        trace = [json.loads(line) for line in (d / "rsu_trace.jsonl").read_text().splitlines()]
+        assert view["format"] == trace_export.RSU_ADVERSARY_FORMAT and view["rsu_id"] == rsu_id
+        assert view["events"] == trace and view["trace_records"] == len(trace)
+        assert all(tuple(r) == TRACE_FIELDS for r in trace)
+        assert "collusion" in view
+
+
+def test_adversary_views_are_never_merged(export: Path) -> None:
+    """No adversary file holds another adversary's data: the cloud's files carry no envelope
+    digest, an RSU's files no index id, rid or token, and no RSU's files another RSU's
+    digests."""
+    cloud_text = "".join(p.read_text() for p in (export / "adversary" / "cloud").iterdir())
+    cloud_trace = [
+        json.loads(line)
+        for line in (export / "adversary" / "cloud" / "cs_trace.jsonl").read_text().splitlines()
+    ]
+    cloud_items = {r["index_id"] for r in cloud_trace if r["index_id"]}
+    cloud_items |= {r["token"] for r in cloud_trace if r["token"]}
+    cloud_items |= {rid for r in cloud_trace for rid in (r["rids"] or [])}
+    digests_of: dict[str, set[str]] = {}
+    for d in rsu_dirs(export):
+        trace = [json.loads(line) for line in (d / "rsu_trace.jsonl").read_text().splitlines()]
+        digests_of[d.name] = {dg for r in trace for dg in r["digests"]}
+    assert cloud_items and all(digests_of.values())
+    for name, digests in digests_of.items():
+        text = "".join(p.read_text() for p in (export / "adversary" / name).iterdir())
+        assert not any(item in text for item in cloud_items), name
+        assert not any(dg in cloud_text for dg in digests), name
+        for other, theirs in digests_of.items():
+            if other != name:
+                assert not any(dg in text for dg in theirs - digests), (name, other)
+    view = load(export / "adversary" / "cloud" / "adversary_view.json")
+    assert view["format"] == trace_export.ADVERSARY_FORMAT and "rsu_id" not in view
+
+
+def test_no_ground_truth_in_any_adversary_file(export: Path) -> None:
+    truth = load(export / "ground_truth" / "ground_truth.json")
+    secrets = {r["vid"] for r in truth["reports"]}
+    secrets |= {repr(q["lat"]) for q in truth["queries"]}
+    secrets |= {repr(q["lon"]) for q in truth["queries"]}
+    forbidden = {"lat", "lon", "vid", "speed", "handle", "region_id", "ts"}
+    for path in (export / "adversary").rglob("*"):
+        if not path.is_file():
+            continue
+        text = path.read_text()
+        assert not any(s in text for s in secrets), path
+        docs = (
+            [json.loads(line) for line in text.splitlines()]
+            if path.suffix == ".jsonl"
+            else [json.loads(text)]
+        )
+        assert not keys_in(docs) & forbidden, path
+
+
+def keys_in(value: Any) -> set[str]:
+    """Every key of every mapping inside value."""
+    if isinstance(value, dict):
+        return set(value) | {k for v in value.values() for k in keys_in(v)}
+    if isinstance(value, list):
+        return {k for v in value for k in keys_in(v)}
+    return set()
+
+
+def test_ground_truth_has_regions_rsus_and_query_points(export: Path) -> None:
+    truth = load(export / "ground_truth" / "ground_truth.json")
+    assert truth["format"] == trace_export.GROUND_TRUTH_FORMAT_P2
+    assert truth["indexes"] and all(i["region_id"] in range(1, 10) for i in truth["indexes"])
+    inserts = [r for r in truth["records"] if r["cause"] == "insert"]
+    assert inserts and all("rsu_id" in r and "region_id" in r for r in inserts)
+    assert all(r["region_id"] == r["rsu_id"] for r in inserts)  # one region per RSU here
+    assert len(truth["queries"]) == 25
+    for q in truth["queries"]:
+        assert {"lat", "lon", "r_m", "rsus_selected", "regions", "rsus_read"} <= set(q)
+    assert {r["rsu_id"] for r in truth["rsus"]} == set(range(1, 10))
+    # Every digest an RSU saw is explained by the ground truth
+    for d in rsu_dirs(export):
+        trace = [json.loads(line) for line in (d / "rsu_trace.jsonl").read_text().splitlines()]
+        submitted = {dg for r in trace if r["event"] == "submit" for dg in r["digests"]}
+        assert submitted <= set(truth["envelopes"])
+
+
+def test_cloud_queries_touch_only_the_regions_of_s(export: Path) -> None:
+    truth = load(export / "ground_truth" / "ground_truth.json")
+    view = load(export / "adversary" / "cloud" / "adversary_view.json")
+    region_of = {i["index_id"]: i["region_id"] for i in truth["indexes"]}
+    seen = 0
+    for q in truth["queries"]:
+        if q["adversary_query"] is None:
+            continue
+        seen += 1
+        touched = {region_of[i] for i in view["queries"][q["adversary_query"]]["index_ids"]}
+        assert touched <= set(q["regions"])
+    assert seen > 5
+
+
+def test_cli(tmp_path: Path) -> None:
+    out = tmp_path / "cli"
+    args = ["--phase2", "--out", str(out), "--seconds", "120", "--queries", "3", "--grid", "2"]
+    assert trace_export.main(args) == 0
+    assert sorted(p.name for p in (out / "adversary").iterdir()) == [
+        "cloud",
+        "rsu_1",
+        "rsu_2",
+        "rsu_3",
+        "rsu_4",
+    ]
+
+
+def test_uploads_and_merges_stay_outside_query_segments(export: Path) -> None:
+    """Every upload, merge download and deletion the cloud saw is an event of the view, not
+    swallowed by a query that happened at the same simulated instant."""
+    trace = [
+        json.loads(line)
+        for line in (export / "adversary" / "cloud" / "cs_trace.jsonl").read_text().splitlines()
+    ]
+    view = load(export / "adversary" / "cloud" / "adversary_view.json")
+    other = ("put_payloads", "put_dict", "dump_dict", "delete_index", "delete_payloads")
+    in_trace = sum(1 for r in trace if r["call"] in other)
+    in_events = sum(1 for e in view["events"] if e["call"] in other)
+    assert in_trace > 0 and in_events == in_trace
+    queried = sum(len(q["searches"]) for q in view["queries"])
+    assert queried == sum(1 for r in trace if r["call"] == "search")

@@ -20,6 +20,9 @@ E3 query latency vs R, n and active indexes, split into PCS crypto, CS search an
    both I1 modes and both routes, over SQLite in-process and over HTTP on localhost.
 E4 fetch overhead: payloads fetched / true results, vs R, workload and skew.
 E5 trade-offs: Delta vs freshness and query cost; rekey_payloads on vs off (merge cost).
+E6 to E8 (Phase 2, P2 §13.3): freshness, staging memory and time to the first index; location
+   query latency against the direct_ingest baseline; ingest throughput vs build workers.
+   See rangesse.eval.phase2_bench.
 
 Timed points run ``warmup`` untimed times, then ``repeats`` (at least 5) timed times; tables
 give the median and p95 over the timed samples. Keys, handles and storage rids always come
@@ -101,6 +104,21 @@ class Profile:
     e5_queries: int
     e5_rekey_batch: int
     e5_rekey_batches: int
+    # Phase 2 (P2 §13.3)
+    e6_T: tuple[int, ...]
+    e6_vehicles: int
+    e6_horizon_s: float
+    e6_traffic: tuple[int, ...]
+    e6_thresholds: tuple[tuple[int, int], ...]
+    e7_grid: int
+    e7_vehicles: int
+    e7_horizon_s: float
+    e7_r: tuple[int, ...]
+    e7_queries: int
+    e8_records: int
+    e8_regions: int
+    e8_workers: tuple[int, ...]
+    e8_envelope_ops: int
 
 
 def _pow2(lo: int, hi: int) -> tuple[int, ...]:
@@ -135,6 +153,20 @@ PROFILES = {
         e5_queries=10,
         e5_rekey_batch=256,
         e5_rekey_batches=4,
+        e6_T=(2, 5, 10, 20),
+        e6_vehicles=10,
+        e6_horizon_s=300,
+        e6_traffic=(5, 10, 20),
+        e6_thresholds=((4, 2), (8, 3), (16, 5)),
+        e7_grid=4,
+        e7_vehicles=12,
+        e7_horizon_s=300,
+        e7_r=(100, 400, 800, 1500),
+        e7_queries=5,
+        e8_records=2048,
+        e8_regions=8,
+        e8_workers=(1, 2, 4, 8),
+        e8_envelope_ops=200,
     ),
     "full": Profile(
         name="full",
@@ -163,6 +195,20 @@ PROFILES = {
         e5_queries=20,
         e5_rekey_batch=2**12,
         e5_rekey_batches=8,
+        e6_T=(1, 2, 5, 10, 20, 40),
+        e6_vehicles=30,
+        e6_horizon_s=1800,
+        e6_traffic=(10, 20, 40, 80),
+        e6_thresholds=((4, 2), (16, 3), (64, 5), (256, 10)),
+        e7_grid=6,
+        e7_vehicles=60,
+        e7_horizon_s=1800,
+        e7_r=(100, 250, 500, 1000, 1500, 2000),
+        e7_queries=20,
+        e8_records=2**15,
+        e8_regions=8,
+        e8_workers=(1, 2, 4, 8),
+        e8_envelope_ops=2000,
     ),
 }
 
@@ -1035,12 +1081,18 @@ def e5(profile: Profile, seed: int, folder: Path) -> Experiment:
 
 # --- Summary and CLI ------------------------------------------------------------------------
 
+from rangesse.eval import phase2_bench  # noqa: E402 - it uses the helpers above
+
+SUMMARY_COLUMNS.update(phase2_bench.SUMMARY_COLUMNS)
 EXPERIMENTS: dict[str, Callable[[Profile, int, Path], Experiment]] = {
     "E1": e1,
     "E2": e2,
     "E3": e3,
     "E4": e4,
     "E5": e5,
+    "E6": phase2_bench.e6,
+    "E7": phase2_bench.e7,
+    "E8": phase2_bench.e8,
 }
 
 
@@ -1124,6 +1176,14 @@ def estimate(profile: Profile) -> str:
             "records ingested (E5 Delta)": e5_records,
             "records merged (E5 rekey)": rekey,
             "largest E1 directory n": max(profile.e1_directory),
+            "simulated seconds (E6)": profile.e6_horizon_s
+            * (len(profile.e6_T) + len(profile.e6_traffic) + len(profile.e6_thresholds)),
+            "simulated seconds (E7)": profile.e7_horizon_s,
+            "location queries timed (E7)": len(profile.e7_r)
+            * 2
+            * profile.e7_queries
+            * profile.repeats,
+            "records ingested (E8)": profile.e8_records * (len(profile.e8_workers) + 1),
         },
         indent=2,
     )
@@ -1183,4 +1243,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Run through the imported module, so phase2_bench and this run share one copy of it
+    from rangesse.eval import bench as _bench
+
+    main = _bench.main
     sys.exit(main())

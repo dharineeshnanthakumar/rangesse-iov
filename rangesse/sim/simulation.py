@@ -107,6 +107,7 @@ class Radio:
 
     def submit(self, rsu_id: int, wire: bytes) -> bytes:
         d = self._sim.nodes[rsu_id].submit(wire, self._session(rsu_id))
+        self._sim.submitted.setdefault(d, (rsu_id, wire))
         for spy in self._sim.spies.get(rsu_id, []):
             spy.overhear(wire)
         return d
@@ -193,6 +194,8 @@ class Simulation:
         self.query = LocationQuery(self.pcs, self.state, self.registry, self.hpke, self.fetcher)
         self.gen = np.random.default_rng(settings.seed)
         self.reports: list[Report] = []
+        # Every envelope a vehicle submitted, by digest: (rsu_id, wire). Ground truth only
+        self.submitted: dict[bytes, tuple[int, bytes]] = {}
         self.vehicles = place(
             self._new_client, self.layout, settings.vehicles, self.gen, settings.report_interval_s
         )

@@ -33,6 +33,7 @@ local/
 *.sqlite-shm
 *.db
 demo/trace.jsonl
+demo/phase2/
 traces/
 results/**/*.jsonl
 results/tmp/

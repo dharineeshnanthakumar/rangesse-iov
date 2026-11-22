@@ -21,6 +21,7 @@ import argparse
 import bisect
 import dataclasses
 import json
+import shutil
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -29,13 +30,15 @@ from typing import Any
 
 import numpy as np
 
-from rangesse.config import Config
+from rangesse import envelope
+from rangesse.config import Config, phase1
 from rangesse.crypto import MasterKeys
 from rangesse.datagen.speeds import Dataset, generate
 from rangesse.eval import workloads
 from rangesse.eval.workloads import Query, Workload
 from rangesse.pcs.core import PCS, Record
 from rangesse.pcs.state import PCSState, RecordState
+from rangesse.rsu.trace import read_trace as read_rsu_trace
 from rangesse.storage.memory import MemoryStorage
 from rangesse.storage.trace import TracedStorage, TraceWriter, read_trace
 
@@ -307,8 +310,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--route", choices=("all", "scoped"), default="all")
     parser.add_argument("--skew", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument(
+        "--phase2",
+        action="store_true",
+        help="simulate Phase 2 (vehicles, RSUs, location queries) and export per-RSU and "
+        "cloud views; uses --queries, --seed, --i1-mode, --route and the options below",
+    )
+    parser.add_argument("--seconds", type=float, default=600.0, help="--phase2: run length")
+    parser.add_argument("--vehicles", type=int, default=10, help="--phase2: fleet size")
+    parser.add_argument("--grid", type=int, default=3, help="--phase2: RSU grid side")
     args = parser.parse_args(argv)
-    cfg = Config(i1_mode=args.i1_mode, route=args.route, rekey_payloads=args.rekey)
+    if args.phase2:
+        from rangesse.sim.simulation import SimSettings
+
+        p2cfg = Config(i1_mode=args.i1_mode, route=args.route, n_min=8, k_min=3, b_max=64)
+        settings = SimSettings(
+            rows=args.grid, cols=args.grid, vehicles=args.vehicles, seed=args.seed
+        )
+        paths = run_phase2(Path(args.out), p2cfg, settings, args.seconds, args.queries, args.seed)
+        for name, path in paths.items():
+            print(f"{name}: {path}")
+        return 0
+    cfg = phase1(i1_mode=args.i1_mode, route=args.route, rekey_payloads=args.rekey)
     data = generate(args.records, seed=args.seed, skew=args.skew)
     workload = workload_from(args.workload, args.queries, args.seed + 1, cfg.m)
     adversary, truth = run(
@@ -316,6 +339,241 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"adversary view: {adversary}\nground truth:   {truth}  (scoring only)")
     return 0
+
+
+# --- Phase 2 (P2 §11): per-RSU and cloud adversary views, kept apart -------------------------
+
+RSU_ADVERSARY_FORMAT = "rangesse-rsu-adversary-view/1"
+GROUND_TRUTH_FORMAT_P2 = "rangesse-ground-truth/2"
+NO_COLLUSION_NOTE = (
+    "Phase 2 assumes no collusion: an RSU's view and the cloud's view are separate adversaries. "
+    "Never merge files from adversary/cloud and adversary/rsu_* (or from two RSUs), except in "
+    "an experiment explicitly labelled as a collusion experiment."
+)
+
+
+def rsu_adversary_view(rsu_id: int, trace: Sequence[dict[str, Any]], cfg: Config) -> dict[str, Any]:
+    """One RSU's view, from its own trace alone (P2 §11): every event it logged, plus counts."""
+    events = [dict(record) for record in trace]
+    count = {
+        e: sum(1 for r in trace if r["event"] == e) for e in sorted({r["event"] for r in trace})
+    }
+    return {
+        "format": RSU_ADVERSARY_FORMAT,
+        "rsu_id": rsu_id,
+        "collusion": NO_COLLUSION_NOTE,
+        "public_parameters": {
+            "flush_interval_s": cfg.flush_interval_s,
+            "n_flush": cfg.n_flush,
+            "flush_timeout_s": cfg.flush_timeout_s,
+            "ack_retention_s": cfg.ack_retention_s,
+            "w_env": 1232,
+            "ack_bytes": 93,
+        },
+        "trace_records": len(trace),
+        "event_counts": count,
+        "events": events,
+    }
+
+
+class P2Recorder(Recorder):
+    """Recorder for a simulated Phase 2 run: rid intervals with each record's vid, seq,
+    forwarding rsu_id and region_id; each index's region over time; each query's point."""
+
+    def __init__(self, sim: Any) -> None:
+        super().__init__(sim.pcs, sim.state, clock=lambda: sim.clock.seconds() + _T0(sim))
+        self._sim = sim
+        self.indexes: dict[str, dict[str, Any]] = {}
+
+    def sync(self) -> None:
+        before = len(self.intervals)
+        self._sync()
+        for interval in self.intervals[before:]:
+            if interval["cause"] != "insert":
+                continue
+            with self._sim.state.reader() as db:
+                row = db.execute(
+                    "SELECT vid, seq, rsu_id, region_id FROM directory WHERE rid = ?",
+                    (bytes.fromhex(interval["rid"]),),
+                ).fetchone()
+            if row is not None:
+                interval.update(
+                    vid=bytes(row[0]).hex(), seq=row[1], rsu_id=row[2], region_id=row[3]
+                )
+        now = self._clock()
+        live = set()
+        for e in self._sim.state.manifest():
+            key = e.meta.index_id.hex()
+            live.add(key)
+            if key not in self.indexes:
+                self.indexes[key] = {
+                    "index_id": key,
+                    "region_id": e.region_id,
+                    "level": e.level,
+                    "n": e.meta.n,
+                    "first_seen": now,
+                    "gone": None,
+                }
+        for key, entry in self.indexes.items():
+            if key not in live and entry["gone"] is None:
+                entry["gone"] = now
+
+
+def _T0(sim: Any) -> float:
+    return float(sim.settings.start_ms) / 1000
+
+
+def run_phase2(
+    out: Path,
+    cfg: Config,
+    settings: Any,
+    seconds: float,
+    queries: int,
+    seed: int,
+) -> dict[str, Path]:
+    """Simulate vehicles driving through a grid (rangesse.sim), with location queries spread
+    over the run, and export: OUT/adversary/cloud/ (the cloud's trace and view),
+    OUT/adversary/rsu_<id>/ (each RSU's trace and view, from that trace alone), and
+    OUT/ground_truth/ground_truth.json. Nothing here merges two adversaries' files."""
+    from rangesse.sim.simulation import Simulation  # the simulation imports the PCS stack
+
+    work = out / "work"
+    for sub in ("adversary", "ground_truth", "work"):
+        (out / sub).mkdir(parents=True, exist_ok=True)
+    cloud_dir = out / "adversary" / "cloud"
+    cloud_dir.mkdir(parents=True, exist_ok=True)
+    trace_path = cloud_dir / "cs_trace.jsonl"
+    trace_path.unlink(missing_ok=True)
+    holder: dict[str, Any] = {}
+    writer = TraceWriter(
+        trace_path, clock=lambda: holder["sim"].clock.seconds() + _T0(holder["sim"])
+    )
+    sim = Simulation(cfg, settings, TracedStorage(MemoryStorage(), writer), work)
+    holder["sim"] = sim
+    rec = P2Recorder(sim)
+    gen = np.random.default_rng(seed)
+    l_ms = int(cfg.fresh_window * 1000)
+    radii = (100.0, 300.0, 600.0, 1000.0)
+    times = sorted(float(t) for t in gen.uniform(60, seconds, size=queries))
+    asked: list[dict[str, Any]] = []
+    for at in times:
+        while sim.clock.t < at:
+            sim.step()
+            rec.sync()
+        site = sim.layout.rsus[int(gen.integers(len(sim.layout.rsus)))]
+        lat = site.lat + float(gen.normal(0, 0.001))
+        lon = site.lon + float(gen.normal(0, 0.001))
+        r = float(radii[int(gen.integers(len(radii)))])
+        lo, hi = sorted(int(x) for x in gen.integers(0, cfg.m, size=2))
+        now = sim.clock.ms()
+        t2 = None if gen.random() < 0.5 else now - l_ms - int(gen.integers(1, 600_000))
+        s = sim.query.select(lat, lon, r)
+        sim.clock.t += 0.001  # the query's own instant, apart from the step's other calls
+        start = rec._clock()
+        result = sim.query.query(lo, hi, None, t2, lat, lon, r)
+        end = rec._clock()
+        sim.clock.t += 0.001
+        asked.append(
+            {
+                "lo": lo,
+                "hi": hi,
+                "t1": None,
+                "t2": t2,
+                "lat": lat,
+                "lon": lon,
+                "r_m": r,
+                "rsus_selected": [e.rsu_id for e in s],
+                "regions": sorted({e.region_id for e in s}),
+                "rsus_read": t2 is None or t2 >= now - l_ms,
+                "start": start,
+                "end": end,
+                "results": len(result.rows),
+            }
+        )
+    sim.drain(600)
+    rec.sync()
+    writer.close()
+    for t in sim.traces.values():
+        t.close()
+
+    paths: dict[str, Path] = {}
+    public = {k: v for k, v in dataclasses.asdict(cfg).items() if k in PUBLIC_PARAMETERS}
+    segments = [(q["start"], q["end"]) for q in asked]
+    cloud_view, mapping = adversary_view(read_trace(trace_path), segments, public)
+    cloud_view["collusion"] = NO_COLLUSION_NOTE
+    for q, view_id in zip(asked, mapping, strict=True):
+        q["adversary_query"] = view_id
+    (cloud_dir / "adversary_view.json").write_text(json.dumps(cloud_view, indent=1) + "\n")
+    paths["cloud"] = cloud_dir
+
+    # Ground truth for RSU attacks: every submitted envelope's digest, opened with the PCS key
+    digests: dict[str, dict[str, Any]] = {}
+    for d, (rsu_id, wire) in sim.submitted.items():
+        body = envelope.open_envelope(wire, sim.hpke, sim.registry.active_key).body
+        digests[d.hex()] = {
+            "vid": body.vid.hex(),
+            "seq": body.seq,
+            "type": "RECORD" if body.type == envelope.EnvType.RECORD else "DELETE",
+            "rsu_id": rsu_id,
+        }
+    for site in sim.layout.rsus:
+        rsu_dir = out / "adversary" / f"rsu_{site.rsu_id}"
+        rsu_dir.mkdir(parents=True, exist_ok=True)
+        src = work / f"rsu{site.rsu_id}.jsonl"
+        trace = read_rsu_trace(src) if src.exists() else []
+        (rsu_dir / "rsu_trace.jsonl").write_text(
+            "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in trace)
+        )
+        view = rsu_adversary_view(site.rsu_id, trace, cfg)
+        (rsu_dir / "adversary_view.json").write_text(json.dumps(view, indent=1) + "\n")
+        paths[f"rsu_{site.rsu_id}"] = rsu_dir
+
+    truth = {
+        "format": GROUND_TRUTH_FORMAT_P2,
+        "warning": "Scoring only. Never give this file to an attack or merge it with any "
+        "adversary view.",
+        "collusion": NO_COLLUSION_NOTE,
+        "queries": asked,
+        "records": rec.intervals,
+        "indexes": list(rec.indexes.values()),
+        "envelopes": digests,
+        "rsus": [
+            {
+                "rsu_id": s.rsu_id,
+                "lat": s.lat,
+                "lon": s.lon,
+                "coverage_m": s.coverage_m,
+                "region_id": s.rsu_id,
+            }
+            for s in sim.layout.rsus
+        ],
+        "reports": [
+            {
+                "vid": r.vid.hex(),
+                "seq": r.seq,
+                "ts": r.ts,
+                "speed": r.speed,
+                "lat": r.lat,
+                "lon": r.lon,
+                "first_rsu": r.rsu_id,
+            }
+            for r in sim.reports
+        ],
+        "config": dataclasses.asdict(cfg),
+        "run": {
+            "seconds": seconds,
+            "queries": queries,
+            "seed": seed,
+            "vehicles": settings.vehicles,
+            "grid": [settings.rows, settings.cols],
+        },
+    }
+    truth_path = out / "ground_truth" / "ground_truth.json"
+    truth_path.write_text(json.dumps(truth, indent=1, default=str) + "\n")
+    paths["ground_truth"] = truth_path
+    sim.close()
+    shutil.rmtree(work, ignore_errors=True)
+    return paths
 
 
 if __name__ == "__main__":

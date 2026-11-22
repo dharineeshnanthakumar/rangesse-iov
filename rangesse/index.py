@@ -105,6 +105,16 @@ def build_index(
 
     A label-prefix collision discards the attempt and rebuilds under a new index_id (6.3).
     """
+    check_tuples(tuples, cfg)
+    while True:
+        index_id = rng.index_id()
+        try:
+            return build_with_keys(tuples, index_id, crypto.index_keys(mk_idx, index_id), cfg, rng)
+        except LabelCollision:
+            continue
+
+
+def check_tuples(tuples: Sequence[IndexTuple], cfg: Config) -> None:
     if not tuples:
         raise ValueError("an index needs at least one tuple")
     for t in tuples:
@@ -113,6 +123,20 @@ def build_index(
         if not 0 <= t.a < cfg.m:
             raise ValueError("tuple value outside [0, m)")
 
+
+def build_with_keys(
+    tuples: Sequence[IndexTuple],
+    index_id: bytes,
+    keys: crypto.IndexKeys,
+    cfg: Config,
+    rng: Rng = SYSTEM_RNG,
+) -> BuiltIndex:
+    """Build one index under a given index_id and its derived keys (6.4 steps 2 to 6).
+
+    Raises LabelCollision; the caller then draws a new index_id. Needs no master key, so a
+    build worker can run it with only the keys of the one index it builds.
+    """
+    check_tuples(tuples, cfg)
     # Sort by a, breaking ties with a CSPRNG shuffle (sorted is stable)
     shuffled = list(tuples)
     rng.shuffle(shuffled)
@@ -123,30 +147,46 @@ def build_index(
     i2_lists = _i2_lists(ordered, m2, rng)
     i1_lists = _i1_lists(c, cfg) if cfg.i1_mode == "remote" else None
     dummy = i2_dummy_source(ordered, rng)
-
-    while True:
-        index_id = rng.index_id()
-        keys = crypto.index_keys(mk_idx, index_id)
-        try:
-            i2 = build_dictionary(
-                i2_lists, keys.k_lbl2, keys.k_enc2, dummy, x=cfg.x, l_lbl=cfg.l_lbl, rng=rng
-            )
-            i1 = None
-            if i1_lists is not None:
-                i1 = build_dictionary(
-                    i1_lists, keys.k_lbl1, keys.k_enc1, i1_dummy, x=cfg.x, l_lbl=cfg.l_lbl, rng=rng
-                )
-        except LabelCollision:
-            continue
-        meta = IndexMeta(
-            index_id=index_id,
-            n=n,
-            m2=m2,
-            min_ts=min(t.ts for t in ordered),
-            max_ts=max(t.ts for t in ordered),
-            c=c if cfg.i1_mode == "local" else None,
+    i2 = build_dictionary(
+        i2_lists, keys.k_lbl2, keys.k_enc2, dummy, x=cfg.x, l_lbl=cfg.l_lbl, rng=rng
+    )
+    i1 = None
+    if i1_lists is not None:
+        i1 = build_dictionary(
+            i1_lists, keys.k_lbl1, keys.k_enc1, i1_dummy, x=cfg.x, l_lbl=cfg.l_lbl, rng=rng
         )
-        return BuiltIndex(meta, i2, i1)
+    meta = IndexMeta(
+        index_id=index_id,
+        n=n,
+        m2=m2,
+        min_ts=min(t.ts for t in ordered),
+        max_ts=max(t.ts for t in ordered),
+        c=c if cfg.i1_mode == "local" else None,
+    )
+    return BuiltIndex(meta, i2, i1)
+
+
+@dataclass(frozen=True)
+class BuildJob:
+    """One index for a build worker: its tuples, index_id and derived keys, never a master
+    key. ``seed`` is set only when the PCS runs a seeded test-mode RNG; otherwise the worker
+    draws from the OS CSPRNG."""
+
+    tuples: tuple[IndexTuple, ...]
+    index_id: bytes
+    keys: crypto.IndexKeys
+    cfg: Config
+    seed: bytes | None
+
+
+def run_build_job(job: BuildJob) -> BuiltIndex | None:
+    """Build worker entry point (P2 §7.3): the encrypted dictionaries, or None on a label
+    collision. Module-level, so a process pool can run it."""
+    rng = Rng.from_seed(job.seed)
+    try:
+        return build_with_keys(job.tuples, job.index_id, job.keys, job.cfg, rng)
+    except LabelCollision:
+        return None
 
 
 def upload_index(store: StorageAPI, built: BuiltIndex) -> None:

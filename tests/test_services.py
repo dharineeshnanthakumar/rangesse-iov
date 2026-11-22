@@ -23,7 +23,7 @@ import pytest
 from rangesse.clients.do_client import DOClient
 from rangesse.clients.du_client import DUClient
 from rangesse.cloud.server import create_app as create_cloud_app
-from rangesse.config import Config
+from rangesse.config import phase1
 from rangesse.crypto import IntegrityError, hash_token, new_token
 from rangesse.encoding import IndexTuple, Op, PayloadPlain, encode_payload, encode_tuple
 from rangesse.pcs.core import PCS, Record, RecordRejected
@@ -78,7 +78,7 @@ def stack(tmp_path: Path, **cfg: object) -> Iterator[Stack]:
     with serving(cloud_app) as cs_url:
         http = HttpStorage(cs_url, cs_token)
         state = PCSState(tmp_path / "pcs.sqlite")
-        config = Config(**{"m": 16, "h": 4, "s": 2, **cfg})  # type: ignore[arg-type]
+        config = phase1(**{"m": 16, "h": 4, "s": 2, **cfg})  # type: ignore[arg-type]
         pcs = PCS(config, KEYS, state, http, clock_ms=lambda: NOW)
         with (
             serving(create_app(pcs, state)) as pcs_url,
@@ -282,7 +282,7 @@ def test_admin_needs_loopback_and_the_admin_token(
     client_host: str, header: str | None, expected: list[int]
 ) -> None:
     """Section 4: admin authenticates with a bearer token; section 8: and is local only."""
-    pcs = PCS(Config(m=16, h=4), KEYS, PCSState(":memory:"), SQLiteStorage(":memory:"))
+    pcs = PCS(phase1(m=16, h=4), KEYS, PCSState(":memory:"), SQLiteStorage(":memory:"))
     admin_token = new_token()
     app = create_admin_app(pcs, pcs._state, hash_token(admin_token))
     if header == "right":
@@ -491,7 +491,13 @@ def test_tampering_on_the_cloud_is_an_integrity_error(
 
 def test_scheduler_builds_and_merges_on_its_own() -> None:
     store = SQLiteStorage(":memory:")
-    pcs = PCS(Config(m=16, h=4, s=2), KEYS, PCSState(":memory:"), store, clock_ms=lambda: NOW)
+    pcs = PCS(
+        phase1(m=16, h=4, s=2, delta_s=0.05),
+        KEYS,
+        PCSState(":memory:"),
+        store,
+        clock_ms=lambda: NOW,
+    )
     scheduler = Scheduler(pcs, 0.05)
     scheduler.start()
     try:
@@ -521,7 +527,11 @@ def test_scheduler_keeps_going_after_a_failed_tick() -> None:
             super().put_payloads(items)
 
     pcs = PCS(
-        Config(m=16, h=4), KEYS, PCSState(":memory:"), Flaky(":memory:"), clock_ms=lambda: NOW
+        phase1(m=16, h=4, delta_s=0.05),
+        KEYS,
+        PCSState(":memory:"),
+        Flaky(":memory:"),
+        clock_ms=lambda: NOW,
     )
     scheduler = Scheduler(pcs, 0.05)
     pcs.insert_many(records(3))

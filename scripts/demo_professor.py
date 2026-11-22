@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TextIO
 
 from rangesse import crypto
-from rangesse.config import Config
+from rangesse.config import phase1
 from rangesse.crypto import MasterKeys
 from rangesse.encoding import IndexTuple, Op, encode_tuple
 from rangesse.pcs.core import PCS, Record
@@ -466,7 +466,7 @@ def main() -> None:
         writer = TraceWriter(TRACE)
         backend = SQLiteStorage(CLOUD_DB)
         state = PCSState(PCS_DB)
-        pcs = PCS(Config(s=2), keys, state, TracedStorage(backend, writer))
+        pcs = PCS(phase1(s=2), keys, state, TracedStorage(backend, writer))
 
         say("Range-SSE demo: DO -> PCS -> cloud, DU -> PCS -> cloud")
         say(

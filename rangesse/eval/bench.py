@@ -20,6 +20,9 @@ E3 query latency vs R, n and active indexes, split into PCS crypto, CS search an
    both I1 modes and both routes, over SQLite in-process and over HTTP on localhost.
 E4 fetch overhead: payloads fetched / true results, vs R, workload and skew.
 E5 trade-offs: Delta vs freshness and query cost; rekey_payloads on vs off (merge cost).
+E6 to E8 (Phase 2, P2 §13.3): freshness, staging memory and time to the first index; location
+   query latency against the direct_ingest baseline; ingest throughput vs build workers.
+   See rangesse.eval.phase2_bench.
 
 Timed points run ``warmup`` untimed times, then ``repeats`` (at least 5) timed times; tables
 give the median and p95 over the timed samples. Keys, handles and storage rids always come
@@ -31,9 +34,11 @@ from __future__ import annotations
 import argparse
 import csv
 import dataclasses
+import hashlib
 import json
 import os
 import platform
+import random
 import sqlite3
 import subprocess
 import sys
@@ -49,7 +54,7 @@ from typing import Any
 import numpy as np
 
 from rangesse.cloud.server import create_app as create_cloud_app
-from rangesse.config import Config
+from rangesse.config import Config, phase1
 from rangesse.crypto import MasterKeys, hash_token, new_token
 from rangesse.datagen.speeds import Dataset, generate
 from rangesse.encoding import IndexTuple, Op
@@ -59,7 +64,7 @@ from rangesse.eval.storage_model import I1_ENTRY_BYTES, I2_ENTRY_BYTES, i1_entri
 from rangesse.eval.workloads import Query, Workload
 from rangesse.index import IndexMeta, build_index
 from rangesse.pcs.core import PCS, MergeResult
-from rangesse.pcs.state import NewRecord, PCSState
+from rangesse.pcs.state import DIRECT_REGION, NewRecord, PCSState
 from rangesse.serving import serve_in_thread
 from rangesse.storage.http import HttpStorage
 from rangesse.storage.memory import MemoryStorage
@@ -101,6 +106,21 @@ class Profile:
     e5_queries: int
     e5_rekey_batch: int
     e5_rekey_batches: int
+    # Phase 2 (P2 §13.3)
+    e6_T: tuple[int, ...]
+    e6_vehicles: int
+    e6_horizon_s: float
+    e6_traffic: tuple[int, ...]
+    e6_thresholds: tuple[tuple[int, int], ...]
+    e7_grid: int
+    e7_vehicles: int
+    e7_horizon_s: float
+    e7_r: tuple[int, ...]
+    e7_queries: int
+    e8_records: int
+    e8_regions: int
+    e8_workers: tuple[int, ...]
+    e8_envelope_ops: int
 
 
 def _pow2(lo: int, hi: int) -> tuple[int, ...]:
@@ -135,6 +155,20 @@ PROFILES = {
         e5_queries=10,
         e5_rekey_batch=256,
         e5_rekey_batches=4,
+        e6_T=(2, 5, 10, 20),
+        e6_vehicles=10,
+        e6_horizon_s=300,
+        e6_traffic=(5, 10, 20),
+        e6_thresholds=((4, 2), (8, 3), (16, 5)),
+        e7_grid=4,
+        e7_vehicles=12,
+        e7_horizon_s=300,
+        e7_r=(100, 400, 800, 1500),
+        e7_queries=5,
+        e8_records=2048,
+        e8_regions=8,
+        e8_workers=(1, 2, 4, 8),
+        e8_envelope_ops=200,
     ),
     "full": Profile(
         name="full",
@@ -163,6 +197,20 @@ PROFILES = {
         e5_queries=20,
         e5_rekey_batch=2**12,
         e5_rekey_batches=8,
+        e6_T=(1, 2, 5, 10, 20, 40),
+        e6_vehicles=30,
+        e6_horizon_s=1800,
+        e6_traffic=(10, 20, 40, 80),
+        e6_thresholds=((4, 2), (16, 3), (64, 5), (256, 10)),
+        e7_grid=6,
+        e7_vehicles=60,
+        e7_horizon_s=1800,
+        e7_r=(100, 250, 500, 1000, 1500, 2000),
+        e7_queries=20,
+        e8_records=2**15,
+        e8_regions=8,
+        e8_workers=(1, 2, 4, 8),
+        e8_envelope_ops=2000,
     ),
 }
 
@@ -191,6 +239,8 @@ SUMMARY_COLUMNS: dict[str, list[str]] = {
         "cs_median_ms",
         "transfer_median_ms",
         "searches_per_query",
+        "mean_true_results",
+        "median_us_per_result",
     ],
     "E4_fetch": [
         "skew",
@@ -463,12 +513,18 @@ def directory_bytes(folder: Path, n: int) -> tuple[float, float]:
                 rids.append(rid)
                 batch.append(
                     NewRecord(
-                        os.urandom(16), rid, int(gen.integers(256)), 1_700_000_000_000 + i, b""
+                        os.urandom(16),
+                        rid,
+                        int(gen.integers(256)),
+                        1_700_000_000_000 + i,
+                        b"",
+                        vid=os.urandom(8),  # a direct_ingest record: vid, no seq (P2 §10)
                     )
                 )
             state.add_records(batch, 0)
         meta = IndexMeta(os.urandom(16), n, 1 << max(1, (n - 1).bit_length()), 0, 0, None)
-        state.commit_batch(meta, rids, purge_deleted=False)  # locations become the index_id
+        # locations become the index_id
+        state.commit_batch(meta, DIRECT_REGION, rids, purge_deleted=False)
         conn = state._conn
         names = [
             r[0]
@@ -490,7 +546,7 @@ def directory_bytes(folder: Path, n: int) -> tuple[float, float]:
 def e1(profile: Profile, seed: int, folder: Path) -> Experiment:
     exp = Experiment("E1_storage", "Storage per tuple vs n")
     exp.backends.add("none (counted) and in-process builds; PCS directory in SQLite")
-    cfg = Config()
+    cfg = phase1()
     exp.config(cfg)
     biggest = max(profile.e1_counted + profile.e1_built + profile.e1_directory)
     data = generate(biggest, seed=seed)
@@ -562,7 +618,7 @@ def e2(profile: Profile, seed: int, folder: Path) -> Experiment:
     exp.seeds["data"] = data.meta()
     clock = clock_after(data)
 
-    cfg = Config()
+    cfg = phase1()
     exp.config(cfg)
     for n in profile.e2_build:
 
@@ -586,7 +642,7 @@ def e2(profile: Profile, seed: int, folder: Path) -> Experiment:
             }
         )
 
-    merge_cfg = Config(s=2)
+    merge_cfg = phase1(s=2)
     exp.config(merge_cfg)
     per_level: dict[int, list[float]] = {}
     tuples_per_level: dict[int, int] = {}
@@ -629,7 +685,7 @@ def e2(profile: Profile, seed: int, folder: Path) -> Experiment:
         )
         progress(f"    E2 merge level {level}: median {ms(median(samples))} ms")
 
-    ingest_cfg = Config()  # s = 4, as in section 3
+    ingest_cfg = phase1()  # s = 4, as in section 3
     total = profile.e2_ingest_batch * profile.e2_ingest_batches
     cuts = even_cuts(total, profile.e2_ingest_batches)
     parts: dict[str, list[float]] = {"insert": [], "build": [], "merge": [], "total": []}
@@ -743,79 +799,139 @@ def measure_workload(profile: Profile, h: Harness, pcs: PCS, workload: Workload)
     return costs
 
 
+def true_counts(data: Dataset, n: int, w: Workload, m: int = 256) -> list[int]:
+    """Live records among the first n of data matching each query (speed clamped to m - 1)."""
+    speeds = np.clip(data.speeds[:n], 0, m - 1)
+    ts = data.ts[:n]
+    out = []
+    for q in w.queries:
+        hit = (speeds >= q.lo) & (speeds <= q.hi)
+        if q.t1 is not None:
+            hit &= ts >= q.t1
+        if q.t2 is not None:
+            hit &= ts <= q.t2
+        out.append(int(hit.sum()))
+    return out
+
+
+def sample_id(w: Workload) -> str:
+    """A short fingerprint of a workload's queries, to show two rows used the same sample."""
+    text = ";".join(f"{q.lo},{q.hi},{q.t1},{q.t2}" for q in w.queries)
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def e3_row(
+    costs: Sequence[QueryCost], truth: Sequence[int], w: Workload, order: int, **labels: Any
+) -> dict[str, Any]:
+    """latency_row plus the true results per query and the latency per returned record."""
+    row = latency_row(costs, **labels)
+    per_result = [c.total / c.results for c in costs if c.results]
+    row["mean_true_results"] = round(float(np.mean(truth)), 2)
+    row["correct"] = all(c.results == truth[i % len(truth)] for i, c in enumerate(costs))
+    row["median_us_per_result"] = round(median(per_result) * 1e6, 1) if per_result else ""
+    row["query_sample"] = sample_id(w)
+    row["run_order"] = order
+    return row
+
+
 def e3(profile: Profile, seed: int, folder: Path) -> Experiment:
     exp = Experiment("E3_query", "Query latency vs R, n and active indexes")
     biggest = max(max(profile.e3_n), profile.e3_k_total)
     data = generate(biggest, seed=seed)
     exp.seeds["data"] = data.meta()
     exp.seeds["queries"] = seed + 1
+    exp.seeds["run_order"] = seed + 3
     clock_ms = clock_after(data)
     r_main = 10 if 10 in profile.e3_r else profile.e3_r[0]
-    for backend in ("sqlite", "http"):
+    n_max = max(profile.e3_n)
+    # One query sample per (R) and per (k), shared by every backend, I1 mode and route
+    fixed = {r: workloads.fixed_width(r, profile.e3_queries, seed=seed + 1) for r in profile.e3_r}
+    fixed.setdefault(r_main, workloads.fixed_width(r_main, profile.e3_queries, seed=seed + 1))
+    windowed: dict[int, Workload] = {}
+    for k in profile.e3_k:
+        cuts = even_cuts(profile.e3_k_total, k)
+        windows = [(int(data.ts[a]), int(data.ts[b - 1])) for a, b in cuts]
+        windowed[k] = fixed[r_main].with_windows(windows, seed=seed + 2)
+    for w in [*fixed.values(), *windowed.values()]:
+        exp.workload(w)
+
+    # Every configuration point, in a seeded random order (and routes in random order too),
+    # so that drift over the run (heat, caches, background load) does not line up with one
+    # backend, I1 mode or route
+    tasks: list[tuple[str, str, str, int]] = [
+        (backend, mode, sweep, value)
+        for backend in ("sqlite", "http")
+        for mode in ("local", "remote")
+        for sweep, values in (("n", profile.e3_n), ("k", profile.e3_k))
+        for value in values
+    ]
+    order_rng = random.Random(seed + 3)  # noqa: S311 - run order only, not a secret
+    order_rng.shuffle(tasks)
+    rows: list[dict[str, Any]] = []
+    run = 0
+    for backend, mode, sweep, value in tasks:
         exp.backends.add(backend)
-        for mode in ("local", "remote"):
-            base = Config(i1_mode=mode)
-            exp.config(base)
-            for n in profile.e3_n:
-                with harness(base, backend, folder, clock_ms) as h:
-                    load(h.pcs, data, [(0, n)])
-                    rs = profile.e3_r if n == max(profile.e3_n) else (r_main,)
-                    for r in rs:
-                        w = workloads.fixed_width(r, profile.e3_queries, seed=seed + 1)
-                        exp.workload(w)
-                        costs = measure_workload(profile, h, h.pcs, w)
-                        sweep = "R" if n == max(profile.e3_n) else "n"
-                        exp.rows.append(
-                            latency_row(
-                                costs,
-                                sweep=sweep,
-                                backend=backend,
-                                i1_mode=mode,
-                                route="all",
-                                n=n,
-                                R=r,
-                                k=1,
-                                workload=w.name,
-                            )
+        base = phase1(i1_mode=mode)
+        exp.config(base)
+        if sweep == "n":
+            n = value
+            with harness(base, backend, folder, clock_ms) as h:
+                load(h.pcs, data, [(0, n)])
+                rs = list(profile.e3_r) if n == n_max else [r_main]
+                order_rng.shuffle(rs)
+                for r in rs:
+                    w = fixed[r]
+                    costs = measure_workload(profile, h, h.pcs, w)
+                    labels = {"backend": backend, "i1_mode": mode, "route": "all", "n": n}
+                    labels |= {"R": r, "k": 1, "workload": w.name}
+                    truth = true_counts(data, n, w)
+                    if n == n_max:
+                        rows.append(e3_row(costs, truth, w, run, sweep="R", **labels))
+                    if n != n_max or r == r_main:  # that point also belongs to the n sweep
+                        rows.append(e3_row(costs, truth, w, run, sweep="n", **labels))
+                    run += 1
+                    progress(f"  E3 {backend} {mode} n={n} R={r}: {rows[-1]['total_median_ms']} ms")
+        else:
+            k = value
+            with harness(base, backend, folder, clock_ms) as h:
+                load(h.pcs, data, even_cuts(profile.e3_k_total, k))
+                w = windowed[k]
+                truth = true_counts(data, profile.e3_k_total, w)
+                routes = ["all", "scoped"]
+                order_rng.shuffle(routes)
+                for route in routes:
+                    cfg = base.replace(route=route)
+                    exp.config(cfg)
+                    costs = measure_workload(profile, h, h.with_config(cfg), w)
+                    rows.append(
+                        e3_row(
+                            costs,
+                            truth,
+                            w,
+                            run,
+                            sweep="k",
+                            backend=backend,
+                            i1_mode=mode,
+                            route=route,
+                            n=profile.e3_k_total,
+                            R=r_main,
+                            k=k,
+                            workload=w.name + "+window",
                         )
-                        if (
-                            sweep == "R" and r == r_main
-                        ):  # the same point also belongs to the n sweep
-                            exp.rows.append({**exp.rows[-1], "sweep": "n"})
-                        progress(
-                            f"  E3 {backend} {mode} n={n} R={r}:"
-                            f" {exp.rows[-1]['total_median_ms']} ms"
-                        )
-            for k in profile.e3_k:
-                cuts = even_cuts(profile.e3_k_total, k)
-                windows = [(int(data.ts[a]), int(data.ts[b - 1])) for a, b in cuts]
-                with harness(base, backend, folder, clock_ms) as h:
-                    load(h.pcs, data, cuts)
-                    w = workloads.fixed_width(
-                        r_main, profile.e3_queries, seed=seed + 1
-                    ).with_windows(windows, seed=seed + 2)
-                    exp.workload(w)
-                    for route in ("all", "scoped"):
-                        cfg = base.replace(route=route)
-                        exp.config(cfg)
-                        costs = measure_workload(profile, h, h.with_config(cfg), w)
-                        exp.rows.append(
-                            latency_row(
-                                costs,
-                                sweep="k",
-                                backend=backend,
-                                i1_mode=mode,
-                                route=route,
-                                n=profile.e3_k_total,
-                                R=r_main,
-                                k=k,
-                                workload=w.name + "+window",
-                            )
-                        )
-                        progress(
-                            f"  E3 {backend} {mode} k={k} {route}:"
-                            f" {exp.rows[-1]['total_median_ms']} ms"
-                        )
+                    )
+                    run += 1
+                    progress(
+                        f"  E3 {backend} {mode} k={k} {route}: {rows[-1]['total_median_ms']} ms"
+                    )
+    # Report in a fixed order, whatever order the points ran in
+    sweep_rank = {"R": 0, "n": 1, "k": 2}
+    exp.rows = sorted(
+        rows,
+        key=lambda x: (
+            x["backend"] != "sqlite", x["i1_mode"] != "local", sweep_rank[x["sweep"]],
+            x["n"], x["R"], x["k"], x["route"] != "all",
+        ),
+    )  # fmt: skip
     exp.columns = {
         "sweep": "R: range width at the largest n; n: dataset size at R = 10; k: active indexes, "
         "same total records split into k batches, each query with one batch's time window",
@@ -824,6 +940,14 @@ def e3(profile: Profile, seed: int, folder: Path) -> Experiment:
         "cs": "time the CS spent serving search and get_payloads (summed over calls)",
         "transfer": "PCS-side call time minus CS time: HTTP, serialisation, base64 (0 in-process)",
         "other": "total minus crypto minus PCS-side call time: snapshot, combine, decode",
+        "mean_true_results": "records matching each query, counted from the dataset; mean "
+        "over the workload's queries",
+        "correct": "every timed query returned exactly its true results",
+        "median_us_per_result": "median over queries with results of total / results, "
+        "microseconds per returned record",
+        "query_sample": "fingerprint of the queries (and windows): rows with the same value "
+        "ran the same sample",
+        "run_order": "position in the seeded random order the points ran in",
     }
     exp.notes = [
         LOCALHOST_NOTE,
@@ -835,6 +959,10 @@ def e3(profile: Profile, seed: int, folder: Path) -> Experiment:
         f"{profile.repeats} times; median and p95 over all timed queries.",
         "The local vs remote I1 and route all vs scoped trade-offs of section 12 are the "
         "i1_mode and route columns here.",
+        "Configurations (backend x I1 mode x n or k, and the routes and R values within one) "
+        f"ran in a random order (seed {seed + 3}, column run_order); rows are listed in a "
+        "fixed order. Each R and each k has one query sample, shared by both backends, both "
+        "I1 modes and both routes (column query_sample).",
     ]
     exp.summary_columns = SUMMARY_COLUMNS[exp.id]
     return exp
@@ -858,7 +986,7 @@ def e4(profile: Profile, seed: int, folder: Path) -> Experiment:
             workloads.realistic(profile.e4_queries, seed=seed + 1),
         ]
         for policy in ("all_l2", "live_only"):
-            cfg = Config(fetch_policy=policy)
+            cfg = phase1(fetch_policy=policy)
             exp.config(cfg)
             with harness(cfg, "memory", folder, clock_after(data)) as h:
                 load(h.pcs, data, [(0, len(data))])
@@ -919,7 +1047,7 @@ def e5(profile: Profile, seed: int, folder: Path) -> Experiment:
     exp.seeds["queries"] = seed + 1
     w = workloads.fixed_width(10, profile.e5_queries, seed=seed + 1)
     exp.workload(w)
-    cfg = Config()  # s = 4, as in section 3
+    cfg = phase1()  # s = 4, as in section 3
     exp.config(cfg)
     for delta in profile.e5_deltas:
         sim = {"now": start_ms}
@@ -974,7 +1102,7 @@ def e5(profile: Profile, seed: int, folder: Path) -> Experiment:
     total = profile.e5_rekey_batch * profile.e5_rekey_batches
     rekey_data = generate(total, seed=seed)
     for rekey in (False, True):
-        rcfg = Config(s=2, rekey_payloads=rekey)
+        rcfg = phase1(s=2, rekey_payloads=rekey)
         exp.config(rcfg)
         moved: dict[str, list[float]] = {"down": [], "up": []}
 
@@ -1029,16 +1157,24 @@ def e5(profile: Profile, seed: int, folder: Path) -> Experiment:
 
 # --- Summary and CLI ------------------------------------------------------------------------
 
+from rangesse.eval import phase2_bench  # noqa: E402 - it uses the helpers above
+
+SUMMARY_COLUMNS.update(phase2_bench.SUMMARY_COLUMNS)
 EXPERIMENTS: dict[str, Callable[[Profile, int, Path], Experiment]] = {
     "E1": e1,
     "E2": e2,
     "E3": e3,
     "E4": e4,
     "E5": e5,
+    "E6": phase2_bench.e6,
+    "E7": phase2_bench.e7,
+    "E8": phase2_bench.e8,
 }
 
 
 def summary_table(rows: Sequence[dict[str, Any]], wanted: Sequence[str]) -> list[str]:
+    """One Markdown table; rows with scope = point are per-point detail, kept in the CSV."""
+    rows = [row for row in rows if row.get("scope", "") != "point"]
     columns = [c for c in wanted if any(row.get(c, "") != "" for row in rows)]
     lines = ["| " + " | ".join(columns) + " |", "|" + " --- |" * len(columns)]
     for row in rows:
@@ -1118,6 +1254,16 @@ def estimate(profile: Profile) -> str:
             "records ingested (E5 Delta)": e5_records,
             "records merged (E5 rekey)": rekey,
             "largest E1 directory n": max(profile.e1_directory),
+            "simulated seconds (E6)": profile.e6_horizon_s
+            * (len(profile.e6_T) + len(profile.e6_traffic) + len(profile.e6_thresholds)),
+            "simulated seconds (E7)": profile.e7_horizon_s,
+            "location and baseline queries timed (E7)": len(profile.e7_r)
+            * 2
+            * 2
+            * profile.e7_queries
+            * profile.repeats,
+            "records ingested (E8)": profile.e8_records
+            * (len(profile.e8_workers) + 1 + 2 * (profile.warmup + profile.repeats)),
         },
         indent=2,
     )
@@ -1177,4 +1323,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Run through the imported module, so phase2_bench and this run share one copy of it
+    from rangesse.eval import bench as _bench
+
+    main = _bench.main
     sys.exit(main())

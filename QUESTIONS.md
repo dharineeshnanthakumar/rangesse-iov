@@ -200,3 +200,218 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     *Resolved by a spec change:* a purge queued in a batch commit is retried; one interrupted for an already-indexed
     record is not. No code change.
 
+
+## Phase 2 (spec `docs/SPEC_PHASE2.md` v0.1, "P2 §x"; "P1 §x" is `docs/SPEC.md`)
+
+42. **[Resolved]** **Records in transit are lost from queries (P2 §8 steps 3 and 4).** The spec takes the snapshot and then
+    calls fetch_unsent. A flush ingested between the two is in neither: it is missing from the snapshot and the RSU
+    has already deleted it. *Resolution:* call fetch_unsent first, then take the snapshot. An envelope missing from
+    the fetch was acknowledged before it, so it was durable before the snapshot. (`rangesse/pcs/query.py`)
+43. **[Resolved]** **Unsent copies can bring back deleted or rejected records (P2 §8 step 7).** A record ingested through
+    RSU2 and later deleted can reappear from a copy RSU1 still holds: that copy has no rid, so delete-wins does not
+    apply. The same holds for a REJECTED record. *Resolution:* drop every unsent candidate whose (vid, seq) is in the
+    chain table at snapshot time. For the test-9 oracle, a record's RSU is the one that forwarded the copy that was
+    ingested. (`rangesse/pcs/query.py`)
+44. **[Resolved]** **Unsent DELETEs and the query filters (P2 §8 step 6).** A DELETE has no speed, and its ts is the
+    request time, so the a and ts filters would always discard it. *Resolution:* the filters apply to unsent RECORDs
+    only; unsent DELETEs always take part in the combine step. (`rangesse/pcs/query.py`)
+45. **[Resolved]** **Duplicate of a rejected record (P2 §7.2 step 5).** "Re-send the stored ack with status DUPLICATE"
+    would tell a vehicle that a REJECTED record was ingested. *Resolution:* DUPLICATE with the original handle only
+    when the stored result is ACCEPTED; otherwise the stored status (REJECTED, DELETED or DELETE_REFUSED) and handle,
+    re-encrypted under the new copy's k_ack. (`rangesse/pcs/ingest.py`)
+46. **[Resolved]** **Which rejections enter the chain table (P2 §7.2 step 9).** Step 3 runs before the duplicate check;
+    an EQUIVOCATION must not overwrite the stored hash; recording a GAP_TOO_LARGE rejection would let the next
+    envelope chain cleanly and silence the missing seqs. *Resolution:* a step-3 rejection is recorded only if
+    (vid, seq) is new; nothing is ever overwritten; GAP_TOO_LARGE is not recorded (fails closed). Recovery path: admin
+    `reset_vehicle_chain(vid, next_seq)` sets the vehicle's expected next seq, closes its open gaps and expectations,
+    and writes an alarm entry recording the reset. (`rangesse/pcs/ingest.py`, `rangesse/pcs/server.py`)
+47. **[Resolved]** **Batching could stall forever (P2 §7.3).** With chunk = the oldest min(B_max, all) tuples, a region whose
+    oldest tuples come from fewer than k_min vids never builds, and its buffer grows past B_max. *Resolution (spec
+    rule replaced):* chunk = the shortest oldest prefix of the region's staging buffer with at least n_min tuples and
+    at least k_min distinct vids (a tombstone counts as its record's vid). Build it when such a prefix exists and
+    either Delta has passed since the region's last build (or since its first staged tuple, if it never built) or the
+    buffer holds at least B_max tuples. B_max is a soft cap: a qualifying prefix longer than B_max is built whole. If
+    the buffer passes B_max with no qualifying prefix, raise `STAGING_OVERFLOW` once per region until it clears.
+    force_batch, the B_max trigger and every other path use this rule. Property tests: one vehicle flooding a region
+    never produces an index, and the region builds as soon as enough other vehicles arrive.
+    (`rangesse/pcs/batching.py`)
+48. **[Resolved]** **`direct_ingest` (P2 §10).** DO inserts need a region and have no seq. *Resolution:* they go to one
+    reserved region with no RSU; their seq is NULL, so (vid, seq) stays unique. The Phase 1 tests run with
+    `direct_ingest=True, n_min=k_min=1`, since the worked example builds a 6-record index. (`rangesse/pcs/core.py`)
+49. **[Resolved]** **RSU rule 3 wording, and overlapping flushes (P2 §6).** *Resolution:* the envelopes of a flush are
+    deleted as soon as it is acknowledged; its acks are kept for ack_retention. At most one unacknowledged flush is
+    outstanding; envelopes arriving meanwhile wait for the next one. (`rangesse/rsu/`)
+50. **[Resolved]** **Test 12 and the "withhold from fetch_unsent" fault.** The PCS cannot detect it at query time; the
+    envelopes are still flushed later. *Resolution:* test 12 checks that they are eventually ingested; the query-time
+    omission is undetectable and is documented as such. (`tests/`)
+51. **[Resolved]** **Radio session ids and rate limiting (P2 §6, §10).** No rate-limit parameters are given.
+    *Resolution:* no rate limiter. In simulation the session id is a random value per vehicle per RSU visit, carried
+    in a request header and never derived from the vid. (`rangesse/rsu/server.py`, `rangesse/sim/`)
+52. **[Resolved]** **record_hash input and the DELETE format (P2 §5.1, §7.2 step 3).** *Resolution:* record_hash covers
+    the full 992-byte data field (padding included; padding must be zero anyway). A DELETE must have data_len = 16 and
+    speed = 0; otherwise the format check fails and the ack is REJECTED. (`rangesse/envelope.py`)
+53. **[Resolved]** **Flush identity and the chain table's RSU (P2 §7.1, §7.2).** *Resolution:* flush idempotency is keyed on
+    (rsu_id, flush_id). A flush whose body rsu_id differs from the RSU its token belongs to is rejected whole. The
+    chain table also stores the forwarding rsu_id, which GAP_TIMEOUT reports. (`rangesse/pcs/ingest.py`)
+54. **[Resolved]** **Key file, RSU-side token and config checks (P2 §4, §10).** *Resolution:* the HPKE private key is sealed
+    in its own file, in the RSMK1 format with magic `RSHK1`. Each RSU is given the PCS's fetch token in its own
+    config. Config is refused if B_max < n_min or k_min > n_min. (`rangesse/crypto.py`, `rangesse/config.py`)
+55. **[Resolved]** **Parallel builds (P2 §13.3 E8).** E8 needs per-region builds in parallel. *Resolution:* each region has
+    its own closing buffer and build lock, and a `build_workers` setting (not named in the spec) sets the size of the
+    build pool. (`rangesse/pcs/batching.py`, `rangesse/config.py`)
+56. **[Resolved]** **The #47 chunk is the *shortest* qualifying prefix (P2 §7.3 as amended).** Taken literally, every index holds
+    just enough tuples to reach n_min and k_min, whatever the buffer holds:
+    - With the Phase 1 settings of #48 (n_min = k_min = 1), every build makes a one-tuple index. The Phase 1 tests
+      expect a build to take the oldest min(B_max, all) tuples (worked example, "full buffer closes the batch at
+      B_max", the oracle test), and Phase 1 behaviour is meant to be unchanged.
+    - With the defaults (n_min = 256), a region receiving more than 256 tuples per Delta builds one ~256-tuple index
+      per Delta. Its buffer then grows until it reaches B_max, after which the B_max trigger fires on every 1-second
+      tick and produces many small indexes.
+
+    *Resolution:* the chunk is the oldest min(B_max, all) tuples, extended to the shortest qualifying prefix
+    when that is longer (the soft cap of #47). A region builds only if that chunk qualifies. This is the Phase 1 rule
+    whenever the thresholds are met, and the #47 rule otherwise. The flood property tests of #47 hold either way.
+    (`rangesse/pcs/batching.py`)
+57. **[Resolved]** **What an RSU sees that P2 §11 does not list.** Under the standing rule, everything an RSU receives or sends
+    is in its trace. Three things it necessarily sees go beyond §11's rows:
+    - **Which envelopes were acked.** Acks name their envelope's digest (§5.2) and the RSU stores them by digest
+      (§6 rule 3), so it learns *which* envelopes the PCS refused (OPEN_FAILED, AUTH_FAILED, RSU_MISMATCH: forged,
+      revoked or misrouted). §11 lists only "how many acks came back".
+    - **Failed flushes.** It sees when the PCS is unreachable or refuses a flush (event `flush_failed`), and so
+      learns the PCS's availability.
+    - **Identical resubmissions.** A submission with a digest it already holds is the same copy sent again (same
+      k_ack), so the RSU sees a vehicle retransmitting. §11 lists arrivals and sessions, not repeats.
+
+    *Resolution:*
+    - Refusals are hidden. Every envelope in a flush that gets no real ack (OPEN_FAILED, AUTH_FAILED, RSU_MISMATCH)
+      gets a dummy ack: its digest followed by 61 random bytes. So every envelope gets exactly one 93-byte ack, and
+      the RSU cannot check anything that would tell a dummy from a real ack. On the vehicle, an ack that fails to
+      decrypt counts as no ack.
+    - New setting `max_resends` (default 3): the number of resends after the first copy. Once the last allowed
+      copy has gone unacked for A, the vehicle stops and reports the envelope as undelivered. Its seq stays used,
+      so the PCS sees the gap.
+    - Failed flushes and identical resubmissions stay traced (`flush_failed`, `submit.status = duplicate`); §11
+      will list them.
+
+    (`rangesse/envelope.py` `dummy_ack`, `rangesse/vehicle/client.py`, `rangesse/config.py`; the PCS sends
+    dummy acks from P2-M3, `rangesse/pcs/ingest.py`)
+58. **[Resolved]** **What does force_batch force (P2 §7.3: "force_batch ... use[s] this same rule")?** If force_batch also
+    waited for Delta it would force nothing, and the Phase 1 tests and the scheduler-less admin path could never
+    build. *Reading for now:* a forced build (admin force_batch, Phase 1 `build_batch()`) skips only the timing
+    condition (Delta or B_max). The chunk must still qualify; no path builds one that does not.
+    (`rangesse/pcs/batching.py` `decide`, `rangesse/pcs/core.py` `build_all`)
+    *Resolution:* accepted as read; spec v0.1.3 §7.3.
+59. **[Resolved]** **Merges can break the n_min / k_min invariant (P2 §7.3 invariant vs §7.4).** A merge drops cancelled
+    INS/DEL pairs, so s qualifying indexes can merge into one with fewer than n_min tuples or k_min vids, and §7.3
+    says every index on the cloud qualifies. *Reading for now:*
+    - The PCS checks the survivors before rekeying or uploading anything.
+    - If they do not qualify, nothing is merged: the old indexes stay, a `MERGE_DEFERRED` alarm is logged, and
+      that (region, level) is blocked.
+    - When the level gains another index, all of its indexes are merged together.
+
+    Leakage: the CS has already downloaded the s indexes, so it sees a merge download with no upload. That is a
+    new row for P1 §10's consolidation entry: it tells the CS that many of those records were deleted.
+    Alternatives: merge anyway, accepting smaller merged indexes (their records were uploaded in qualifying
+    batches); or decide from the directory before downloading, which would need the tombstones' locations.
+    (`rangesse/pcs/core.py` `_merge`, `_pick_merge`)
+    *Resolution (replaces the deferral above, which was removed):* cancellation is optional (spec v0.1.3 §7.4).
+    After P1 §7.5 step 4, if the survivors would not qualify, nothing is cancelled in that merge. Every INS/DEL
+    pair is kept in the merged index, the purge set is empty, and the merge goes ahead as usual. Delete-wins
+    hides those records, and the cloud sees an ordinary merge: a download followed by an upload. A later merge
+    whose survivors qualify cancels and purges them. If nothing survives at all, nothing is built, as in Phase 1
+    (P1 §7.5 step 6), so no index reaches the cloud. `MERGE_DEFERRED` no longer exists. (`rangesse/pcs/core.py`
+    `_merge`)
+60. **[Resolved]** **Seqs below a reset point (#46 reset_vehicle_chain).** After `reset_vehicle_chain(vid, next_seq)`, an
+    envelope with seq < next_seq that was never recorded arrives (for example, a late resend). *Reading for now:*
+    it is acked REJECTED and not recorded; the reset point's own envelope needs no predecessor. Seqs already in
+    the chain table keep their duplicate handling. (`rangesse/pcs/ingest.py`)
+    *Resolution:* accepted as read; spec v0.1.3 §7.2.
+61. **[Resolved]** **Small details of the M3 implementation, recorded for review.**
+    - A RECORD whose data_len exceeds this deployment's max_data_len (P − 32; equal to 992 only when P = 1,024) is
+      rejected in step 3, since it cannot fit a payload.
+    - OPEN_FAILED and AUTH_FAILED go to a refusal log (time, kind, rsu_id, digest), separate from the alarm log.
+    - Each region's Delta timer is kept in memory. After a restart it starts again at zero, so a build can come up
+      to Delta late, never early.
+    - Phase 1 databases are not migrated: the Phase 2 schema adds columns, so a Phase 1 `pcs.sqlite` must be
+      recreated.
+    - The PCS server's scheduler now ticks every second. A Phase 1 run builds every Delta as before, because the
+      rule waits for Delta.
+
+    *Resolution:* accepted as read. Each region's last-build time is also persisted in the PCS database
+    (`region_build`, written in the build's commit transaction), so Delta since the last build survives a
+    restart. Only a never-built region's first-staged time is kept in memory. (`rangesse/pcs/state.py`
+    `commit_batch`, `rangesse/pcs/core.py`)
+62. **[Resolved]** **Where does the PCS find each RSU for fetch_unsent (P2 §4, §10)?** The RSU registry holds position,
+    coverage, region and a token hash, but no address, and register_rsu takes none. *Reading for now:* addresses
+    are PCS configuration rather than registry content. The PCS server takes `--rsu-urls` (a JSON map from rsu_id
+    to base URL) and `--rsu-fetch-token-file` (the one token the PCS presents to every RSU; #54). Location queries
+    are off (501) unless both are given. The alternative is an address column in the registry, set by
+    register_rsu. (`rangesse/pcs/server.py`, `rangesse/pcs/query.py` `HttpRsuFetcher`)
+    *Resolution (the alternative was chosen):* the RSU registry has an address column, set by register_rsu
+    (`url`, http or https). The PCS reads each RSU at that address, and `--rsu-urls` is gone. The fetch token
+    stays in `--rsu-fetch-token-file`. An RSU in S without an address makes the location query answer 501. That
+    holds even when the window does not reach the present, so the outcome depends only on S, as the calls do.
+    (`rangesse/pcs/registry.py`, `rangesse/pcs/query.py`)
+63. **[Resolved]** **Which unsent copy wins (P2 §8 step 7.4)?** Two unsent copies of one (vid, seq), read from two RSUs
+    in S (a resend not yet flushed anywhere), give one row, but §8 does not say whose rsu_id it carries.
+    *Reading for now:* the copy read from the lowest rsu_id (then the lowest digest), so the result is
+    deterministic. The test-9 oracle uses the same rule. With an honest vehicle the copies carry the same content;
+    an equivocating vehicle's copies are not detected at query time, which changes no state. (`rangesse/pcs/query.py`)
+    *Resolution:* accepted as is.
+64. **[Resolved]** **Losses in a vehicle's tail raise no alarm (P2 §7.2 gap alarms vs §13.2 test 12).** A gap opens only
+    when a later seq arrives. If a faulty RSU drops a vehicle's last records and nothing later from that vehicle
+    reaches the PCS, the loss is neither recovered nor alarmed. The vehicle itself reports them undelivered after
+    max_resends. In simulation this happens when a slow vehicle spends the end of a run inside a dropping RSU's
+    exclusive coverage. With resends on (the default), every drop in the test runs was recovered through other
+    RSUs. *Reading for now:* test 12 checks that every loss is either recovered or alarmed within G, except losses
+    with no later ingested seq from the same vehicle, which it counts separately. Options to close it: a vehicle
+    heartbeat, or an alarm when a vehicle falls silent for longer than G. Both are new features, so not added.
+    (`tests/test_sim.py`)
+    *Resolution:* no new feature. The spec will state that a vehicle's last records lost by an RSU are detected
+    when that vehicle next transmits. Test 12 keeps counting tail losses separately.
+
+65. **[Resolved]** **What runs in parallel with build_workers > 1 (P2 §7.3, #55)?** The spec says "up to build_workers
+    regions may build at the same time; each region has its own closing buffer and build lock". Since b443b16, only
+    the dictionary build (P1 §6.4) runs in parallel, in worker processes. For all candidate regions, one
+    `build_all` pass first chooses chunks and seals and uploads payloads in the main process, one region at a
+    time. It then builds the dictionaries in the pool, then uploads dictionaries and commits one region at a
+    time. It holds every candidate region's lock, taken in region-id order, for the whole pass. Each region still
+    has its own closing buffer and lock, and no build ever mixes regions. *Reading for now:* the code is right,
+    and the spec sentence should say that up to build_workers regions' dictionaries are built at once, while
+    chunk selection, uploads and commits stay in one process. No code change. (`rangesse/pcs/core.py`
+    `_build_regions`)
+    *Resolution:* accepted as proposed; spec v0.1.6 §7.3 says so.
+66. **[Resolved]** **The RSU trace has a sixth event, flush_failed (P2 §6, §11, #57).** §6 lists five trace events
+    (submit, ack_request, flush_sent, flush_acked, fetch_unsent). Since #57 the RSU also writes `flush_failed`
+    when the PCS is unreachable or refuses a flush. §11 lists that observation, so it is not new leakage, but §6's
+    event list does not include it. *Reading for now:* keep the event and add it to §6's list. No code change.
+    (`rangesse/rsu/trace.py` `EVENTS`, `rangesse/rsu/node.py`)
+    *Resolution:* accepted as proposed; spec v0.1.6 §6 lists flush_failed.
+67. **[Resolved]** **One fetch token for every RSU, or one per RSU (P2 §4)?** §4 says "the PCS's own fetch token for each
+    RSU is a secret and is kept in a separate token file", which can be read as one token per RSU. The code has one
+    token, given by `--rsu-fetch-token-file`, which the PCS presents to every RSU. Each RSU is configured with that
+    same token (#54, #62). *Reading for now:* one shared token, as #54 and #62 resolved. The spec sentence should
+    say "the PCS's fetch token, which it presents to every RSU". With one token, an RSU that leaks it lets anyone
+    call fetch_unsent on every RSU; per-RSU tokens would limit that to one RSU. No code change.
+    (`rangesse/pcs/server.py`, `rangesse/pcs/query.py` `HttpRsuFetcher`)
+    *Resolution (per-RSU tokens were chosen; spec v0.1.6 §4, §10):* register_rsu issues both of an RSU's
+    tokens: its flush token (the PCS keeps the hash) and the PCS's fetch token for it. The admin call adds
+    the fetch token to `--rsu-fetch-token-file`, a JSON map rsu_id -> token, rewritten atomically with
+    mode 0600, and the running fetcher uses it at once. Without that file, register_rsu answers 501, since
+    there is nowhere to keep the token. The RSU takes `--fetch-token-hash-file` (the SHA-256 hex only)
+    and accepts only that token. Tests check that RSU 1's fetch token is refused by RSU 2 and the
+    reverse. An RSU in S with no fetch token is treated like one with no address: the query answers
+    501. (`rangesse/pcs/fetch_tokens.py`, `rangesse/pcs/query.py`, `rangesse/pcs/server.py`,
+    `rangesse/rsu/server.py`)
+
+### Follow-up tasks (scheduled, not open questions)
+
+- **[Done]** **build_workers should use processes, not threads (P2 §7.3).** `PCS.build_all` ran
+  region builds in a `ThreadPoolExecutor`. The GIL serialises the AES, HMAC and HKDF calls each build is made
+  of, so E8 showed no gain from 2, 4 or 8 workers. *Done:* dictionary builds run in a `ProcessPoolExecutor`
+  (forkserver) with build_workers processes. A worker gets the chunk's tuples, the index_id and the derived
+  index keys, never a master key, and returns the encrypted dictionaries. The main process keeps chunk
+  selection, payload sealing and upload, dictionary upload, manifest commits and the region locks, taken
+  in region order. It draws every index_id and, in seeded test mode only, a child seed per build, in
+  region order, so 1 and n workers give the same bytes (test). Without a seed, workers use the OS CSPRNG.
+  (`rangesse/pcs/core.py` `_build_regions`, `rangesse/index.py` `run_build_job`)

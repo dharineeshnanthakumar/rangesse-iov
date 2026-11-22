@@ -95,3 +95,68 @@ Handles never appear in either file. Dummy entries reuse real rids (spec 6.5), s
 For each query the CS saw, `adversary_query` links it to its plaintext range. For each rid an
 attack places in an order or assigns a value, `records` gives the true speed at the time of
 that query: pick the interval whose `valid_from` <= query `start` < `valid_to` (or open).
+
+## Phase 2 export (P2 §11)
+
+`python -m rangesse.eval.trace_export --phase2 --out OUT [--seconds 600] [--vehicles 10]
+[--grid 3] [--queries 200] [--seed N] [--i1-mode local|remote] [--route all|scoped]` simulates
+vehicles driving through a grid of RSUs (`rangesse.sim`, simulated time) with location queries
+spread over the run, and writes:
+
+| Path | What it is | Who may read it |
+| --- | --- | --- |
+| `OUT/adversary/cloud/cs_trace.jsonl` | the cloud's own trace (format as above) | the cloud attack |
+| `OUT/adversary/cloud/adversary_view.json` | that trace grouped per query (`rangesse-adversary-view/1`, as above, plus a `collusion` note) | the cloud attack |
+| `OUT/adversary/rsu_<id>/rsu_trace.jsonl` | RSU `<id>`'s own trace, one JSON line per event | that RSU's attack |
+| `OUT/adversary/rsu_<id>/adversary_view.json` | that trace alone, as a view (below) | that RSU's attack |
+| `OUT/ground_truth/ground_truth.json` | plaintext of everything (`rangesse-ground-truth/2`, below) | scoring only |
+
+**No collusion.** Phase 2 assumes RSUs and the cloud do not collude, so each folder under
+`OUT/adversary/` is a separate adversary. Never merge files from `adversary/cloud` with files
+from `adversary/rsu_*`, or two RSUs' files with each other, except in an experiment explicitly
+labelled as a collusion experiment. Each view says so in its `collusion` field.
+`tests/test_trace_export_p2.py` checks that no adversary file holds another adversary's data or
+any ground truth.
+
+The cloud's segmentation by query works as in Phase 1. The exporter gives each query its own
+instant on the simulated clock, so no flush or build falls inside a query's segment.
+
+### RSU trace and view
+
+An RSU's trace has the fields of `rangesse/rsu/trace.py`, always in this order:
+
+| Field | Meaning |
+| --- | --- |
+| `time` | the RSU's clock, float seconds (simulated time in an export) |
+| `event` | `submit`, `ack_request`, `flush_sent`, `flush_acked`, `flush_failed`, `fetch_unsent` |
+| `status` | submit: `stored`, `duplicate` or `rejected`; fetch_unsent: `ok` or `unauthorized`; else null |
+| `session` | the radio session of a vehicle-side call (a random id per vehicle per RSU visit), else null |
+| `digests` | hex SHA-256 digests of the envelopes (submit, flush, fetch) or acks (flush_acked, ack_request) involved |
+| `flush_id` | hex, for flush events |
+| `attempt` | 1 for a flush's first sending, then 2, 3, ... for retries |
+| `count` | envelopes sent, returned or stored |
+| `acks` | acks received with a flush answer (one per envelope: real or dummy) |
+| `found` | ack_request: whether an ack was there |
+| `bytes` | bytes received (submit) or sent (flush, fetch) |
+
+`adversary_view.json` (`rangesse-rsu-adversary-view/1`) has `rsu_id`, `public_parameters`
+(T, n_flush, flush_timeout, ack_retention, the envelope and ack sizes), `trace_records`,
+`event_counts` (per event) and `events`, which is the trace itself. Nothing else goes in: an
+RSU's view is built from its own trace only.
+
+### Ground truth, Phase 2
+
+Format `rangesse-ground-truth/2`. **Scoring only.** It extends the Phase 1 ground truth:
+
+| Field | Meaning |
+| --- | --- |
+| `queries` | every query: `lo`, `hi`, `t1`, `t2`, the point `lat`, `lon` and radius `r_m`, `rsus_selected` (S), `regions` (R), `rsus_read` (whether the window reached the present, so every RSU in S was read), `start`, `end`, `results`, `adversary_query` (its number in the cloud view, or null) |
+| `records` | one interval per storage rid, as in Phase 1, plus `vid` (hex), `seq`, `rsu_id` (the forwarding RSU) and `region_id` for each inserted record |
+| `indexes` | every index the cloud held: `index_id`, `region_id`, `level`, `n`, `first_seen`, `gone` (simulated seconds) |
+| `envelopes` | every envelope a vehicle submitted, by digest: `vid`, `seq`, `type` (`RECORD` or `DELETE`), `rsu_id`. This links RSU traces to records |
+| `rsus` | each RSU's `rsu_id`, position, coverage and `region_id` |
+| `reports` | each report: `vid`, `seq`, `ts`, `speed`, position, `first_rsu` |
+| `config`, `run` | the configuration, and the simulation's length, queries, seed, fleet and grid |
+
+The cloud learns which indexes share a region from merges, and which regions a query touches;
+`indexes[].region_id` and `queries[].regions` are the truth for scoring that.

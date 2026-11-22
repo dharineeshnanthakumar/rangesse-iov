@@ -5,11 +5,15 @@ No HTTP here. Lock order: merge lock, then build lock, then maintenance, then th
 
 from __future__ import annotations
 
+import multiprocessing
 import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+import weakref
+from collections.abc import Callable, Collection, Iterable, Sequence
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
+from typing import Any
 
 from rangesse import crypto
 from rangesse.config import Config
@@ -23,16 +27,30 @@ from rangesse.encoding import (
     decode_tuple,
     encode_payload,
 )
-from rangesse.index import IndexMeta, IndexQueryResult, build_index, query_index, upload_index
+from rangesse.index import (
+    BuildJob,
+    BuiltIndex,
+    IndexMeta,
+    IndexQueryResult,
+    build_index,
+    query_index,
+    run_build_job,
+    upload_index,
+)
+from rangesse.pcs import batching
+from rangesse.pcs.batching import RegionTimers
 from rangesse.pcs.state import (
     CLOSING,
+    DIRECT_REGION,
     GC_INDEX,
     OPEN,
+    AlreadyDeleted,
     DirEntry,
     NewRecord,
     PCSState,
     RecordState,
     Snapshot,
+    UnknownRecord,
 )
 from rangesse.storage.api import StorageAPI
 
@@ -42,6 +60,10 @@ _BUILD, _MERGE = "build", "merge"
 
 class RecordRejected(ValueError):
     """A record outside the accepted ts window or with a malformed field (7.1)."""
+
+
+class DirectIngestDisabled(RuntimeError):
+    """The Phase 1 DO insert is off unless direct_ingest is set (P2 §10)."""
 
 
 class SnapshotExpired(Exception):
@@ -74,6 +96,16 @@ class MergeResult:
     rekeyed: int
 
 
+@dataclass(frozen=True)
+class _Prepared:
+    """A region whose chunk is closed and payloads uploaded, waiting for its dictionaries."""
+
+    region_id: int
+    kind: str
+    ins_rids: list[bytes]
+    job: BuildJob
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -97,10 +129,38 @@ class PCS:
         self._clock_ms = clock_ms
         self._monotonic = monotonic
         self._merge_lock = threading.Lock()  # one merge at a time
-        self._build_lock = threading.Lock()  # one build at a time
+        # SPEC-QUESTION: 55  one build at a time per region; up to build_workers dictionary
+        # builds at once, in worker processes
+        self._region_locks: dict[int, threading.Lock] = {}
+        self._region_locks_guard = threading.Lock()
+        self._executor: ProcessPoolExecutor | None = None  # build workers, P2 §7.3
+        self._executor_finalizer: weakref.finalize[Any, Any] | None = None
+        self._timers = RegionTimers()
+        # SPEC-QUESTION: 61  a region's last build is persisted; its Delta survives a restart
+        now, now_ms = monotonic(), clock_ms()
+        for region, built_ms in state.last_builds().items():
+            self._timers.built(region, now - max(0, now_ms - built_ms) / 1000)
+        for region in state.staging_regions():
+            self._timers.staged(region, now)
         # SPEC-QUESTION: 9  deletes, build commits and whole merges share this lock
-        self._maintenance = threading.RLock()
+        self._maintenance: threading.RLock = threading.RLock()
         self._gc_lock = threading.Lock()
+
+    @property
+    def maintenance(self) -> threading.RLock:
+        """The maintenance lock (P1 §2): Phase 2 ingest holds it while it applies deletes."""
+        return self._maintenance
+
+    @property
+    def rng(self) -> Rng:
+        return self._rng
+
+    @property
+    def config(self) -> Config:
+        return self._cfg
+
+    def now_ms(self) -> int:
+        return self._clock_ms()
 
     # --- Insert (7.1) -----------------------------------------------------------------
 
@@ -110,7 +170,11 @@ class PCS:
 
     def insert_many(self, records: Iterable[Record]) -> list[bytes]:
         """All records are accepted or none. Returns their handles, in order, once they are
-        durable. A handle never reaches the CS: payloads and tuples use the storage rid."""
+        durable. A handle never reaches the CS: payloads and tuples use the storage rid.
+
+        Phase 1 path: only with direct_ingest, into the reserved region (SPEC-QUESTION 48)."""
+        if not self._cfg.direct_ingest:
+            raise DirectIngestDisabled("the DO insert needs direct_ingest (P2 §10)")
         now = self._clock_ms()
         new: list[NewRecord] = []
         clamped = 0
@@ -126,72 +190,201 @@ class PCS:
             except ValueError as exc:
                 raise RecordRejected(str(exc)) from exc
             # 7.1 step 2: the handle and the storage rid are drawn independently
-            new.append(NewRecord(self._rng.rid(), self._rng.rid(), a, record.ts, payload))
+            new.append(
+                NewRecord(self._rng.rid(), self._rng.rid(), a, record.ts, payload, vid=record.vid)
+            )
         self._state.add_records(new, clamped)
-        self._close_full_batches()
+        self.staged(DIRECT_REGION)
+        self._close_full_batches(DIRECT_REGION)
         return [r.handle for r in new]
 
-    def _close_full_batches(self) -> None:
-        while self._state.open_count() >= self._cfg.b_max:
-            self.build_batch()
+    def staged(self, region_id: int) -> None:
+        """Note that a region's staging buffer received a tuple (its Delta timer)."""
+        self._timers.staged(region_id, self._monotonic())
+
+    def _close_full_batches(self, region_id: int) -> None:
+        """The B_max trigger (P1 7.1 step 6), through the batching rule (P2 §7.3)."""
+        while self._state.open_count(region_id) >= self._cfg.b_max:
+            if self.build_region(region_id) is None:
+                return
 
     # --- Delete (7.2) -----------------------------------------------------------------
 
     def delete(self, handle: bytes) -> None:
         """Delete by the handle insert returned. Raises UnknownRecord or AlreadyDeleted, in
-        which case nothing changes."""
+        which case nothing changes. The tombstone goes to the record's own region (P2 §9.1)."""
         with self._maintenance:
-            rid = self._state.storage_rid(handle)
+            entry = self._state.by_handle(handle)
             location = self._state.delete_record(handle)
             # A closing record may not be on the CS yet: build_batch purges it after commit
-            if self._cfg.immediate_purge and location not in (OPEN, CLOSING) and rid is not None:
-                self._store.delete_payloads([rid])
-        self._close_full_batches()
+            self.after_delete(entry.rid if entry else None, location)
+        if entry is not None:
+            self.staged(entry.region_id)
+            self._close_full_batches(entry.region_id)
 
-    # --- Build batch (7.3) ------------------------------------------------------------
+    def after_delete(self, rid: bytes | None, location: str) -> None:
+        """P1 7.2 step 4, once the delete is committed."""
+        if self._cfg.immediate_purge and location not in (OPEN, CLOSING) and rid is not None:
+            self._store.delete_payloads([rid])
 
-    def build_batch(self) -> IndexMeta | None:
-        """Close the oldest rows of the open buffer into one index. None if it is empty.
+    def delete_by_vid(self, vid: bytes) -> int:
+        """Operator delete of every live record of one vehicle (P2 §9.1). Returns how many."""
+        done = 0
+        for handle in self._state.live_handles_of(vid):
+            try:
+                self.delete(handle)
+            except (UnknownRecord, AlreadyDeleted):
+                continue  # deleted meanwhile
+            done += 1
+        return done
+
+    # --- Build batch (7.3, P2 §7.3) ----------------------------------------------------
+
+    def _region_lock(self, region_id: int) -> threading.Lock:
+        with self._region_locks_guard:
+            return self._region_locks.setdefault(region_id, threading.Lock())
+
+    def build_region(self, region_id: int, force: bool = False) -> IndexMeta | None:
+        """Build one region's chunk if the batching rule allows it (P2 §7.3). A closing
+        buffer left by a failed build is retried first: it qualified when it was closed.
 
         After a failure the closing buffer stays searchable, and the next call retries it.
         """
-        with self._build_lock:
-            rows = self._state.close_batch(self._cfg.b_max)
-            if not rows:
+        built = self._build_regions([region_id], force)
+        return built[0] if built else None
+
+    def _build_candidates(self) -> list[int]:
+        return sorted(set(self._state.closing_regions()) | set(self._state.staging_regions()))
+
+    def build_all(self, force: bool = False) -> list[IndexMeta]:
+        """One pass of the batching rule over every region (P2 §7.3), with up to
+        build_workers dictionary builds at once in worker processes. The scheduler calls this
+        every second; force_batch calls it with force."""
+        return self._build_regions(self._build_candidates(), force)
+
+    def _build_regions(self, regions: Sequence[int], force: bool) -> list[IndexMeta]:
+        """Prepare every region in order (main process: chunk, payload sealing and upload),
+        build the dictionaries (inline, or in the worker processes), then upload and commit
+        each index in the same order (main process).
+
+        Every random draw of the main process happens in region order whatever the number
+        of workers, so a seeded test run gives the same bytes with 1 or n workers.
+        """
+        metas: list[IndexMeta] = []
+        with ExitStack() as locks:
+            prepared: list[_Prepared] = []
+            # SPEC-QUESTION: 65  only the dictionary build runs in parallel
+            for region_id in sorted(regions):  # SPEC-QUESTION: 55  lock order: region id
+                locks.enter_context(self._region_lock(region_id))
+                prep = self._prepare_build(region_id, force)
+                if prep is not None:
+                    prepared.append(prep)
+            jobs = [p.job for p in prepared]
+            if self._cfg.build_workers > 1 and len(jobs) > 1:
+                results = list(self._build_executor().map(run_build_job, jobs))
+            else:
+                results = [run_build_job(job) for job in jobs]
+            for prep, built in zip(prepared, results, strict=True):
+                metas.append(self._finish_build(prep, built))
+        if metas:
+            self.collect_garbage()
+        return metas
+
+    def _build_executor(self) -> ProcessPoolExecutor:
+        """The worker processes, started on first use. forkserver, not fork: the PCS runs
+        threads (scheduler, HTTP), and forking a threaded process is unsafe."""
+        with self._region_locks_guard:
+            if self._executor is None:
+                self._executor = ProcessPoolExecutor(
+                    max_workers=self._cfg.build_workers,
+                    mp_context=multiprocessing.get_context("forkserver"),
+                )
+                self._executor_finalizer = weakref.finalize(
+                    self, self._executor.shutdown, wait=False, cancel_futures=True
+                )
+            return self._executor
+
+    def close(self) -> None:
+        """Stop the build worker processes, if any were started."""
+        with self._region_locks_guard:
+            if self._executor is not None:
+                self._executor.shutdown(wait=True)
+                self._executor = None
+
+    def _new_job(self, tuples: Sequence[IndexTuple]) -> BuildJob:
+        index_id = self._rng.index_id()
+        keys = crypto.index_keys(self._keys.mk_idx, index_id)
+        return BuildJob(tuple(tuples), index_id, keys, self._cfg, self._rng.child_seed())
+
+    def _prepare_build(self, region_id: int, force: bool) -> _Prepared | None:
+        """7.3 steps 1 to 3 for one region, with its lock held: choose and close the chunk,
+        seal and upload its payloads, and draw the index_id."""
+        if region_id in self._state.closing_regions():
+            rows = self._state.close_batch(region_id, 0)
+        else:
+            vids = self._state.staged_vids(region_id)
+            now = self._monotonic()
+            passed = self._timers.delta_passed(region_id, now, self._cfg.delta_s)
+            decision = batching.decide(vids, self._cfg, passed, force)
+            self._state.staging_overflow(region_id, decision.overflow, self._clock_ms())
+            if decision.chunk is None:
                 return None
-            self._drop_orphans(_BUILD)  # a failed attempt's upload, never in the manifest
+            rows = self._state.close_batch(region_id, decision.chunk)
+        if not rows:
+            return None
+        kind = f"{_BUILD}:{region_id}"
+        self._drop_orphans(kind)  # a failed attempt's upload, never in the manifest
 
-            # SPEC-QUESTION: 5  seal once and persist; a retry re-uploads the same bytes
-            sealed = {r.seq: r.ciphertext for r in rows if r.ciphertext is not None}
-            fresh = [
-                (r.seq, crypto.seal_payload(self._keys.mk_pay, r.rid, r.payload, self._rng))
-                for r in rows
-                if r.op is Op.INS and r.payload is not None and r.ciphertext is None
-            ]
-            if fresh:
-                self._state.store_ciphertexts(fresh)
-            sealed.update(fresh)
+        # SPEC-QUESTION: 5  seal once and persist; a retry re-uploads the same bytes
+        sealed = {r.seq: r.ciphertext for r in rows if r.ciphertext is not None}
+        fresh = [
+            (r.seq, crypto.seal_payload(self._keys.mk_pay, r.rid, r.payload, self._rng))
+            for r in rows
+            if r.op is Op.INS and r.payload is not None and r.ciphertext is None
+        ]
+        if fresh:
+            self._state.store_ciphertexts(fresh)
+        sealed.update(fresh)
 
-            # SPEC-QUESTION: 23  this count and the I2 entry count together reveal the DEL count
-            uploads = [(r.rid, sealed[r.seq]) for r in rows if r.op is Op.INS]
-            if uploads:
-                self._rng.shuffle(uploads)
-                self._store.put_payloads(uploads)
-            crash_point("build:after_payloads")
+        # SPEC-QUESTION: 23  this count and the I2 entry count together reveal the DEL count
+        uploads = [(r.rid, sealed[r.seq]) for r in rows if r.op is Op.INS]
+        if uploads:
+            self._rng.shuffle(uploads)
+            self._store.put_payloads(uploads)
+        crash_point("build:after_payloads")
 
-            tuples = [IndexTuple(r.op, r.rid, r.a, r.ts) for r in rows]
-            built = build_index(tuples, self._keys.mk_idx, self._cfg, self._rng)
-            self._state.add_pending_index(built.meta.index_id, _BUILD)
-            upload_index(self._store, built)
-            crash_point("build:after_index")
+        tuples = [IndexTuple(r.op, r.rid, r.a, r.ts) for r in rows]
+        ins_rids = [r.rid for r in rows if r.op is Op.INS]
+        return _Prepared(region_id, kind, ins_rids, self._new_job(tuples))
 
-            with self._maintenance:
-                ins_rids = [r.rid for r in rows if r.op is Op.INS]
-                # SPEC-QUESTION: 22  payloads deleted while closing go to the GC queue
-                self._state.commit_batch(built.meta, ins_rids, self._cfg.immediate_purge)
-            crash_point("build:after_commit")
-        self.collect_garbage()
+    def _finish_build(self, prep: _Prepared, built: BuiltIndex | None) -> IndexMeta:
+        """7.3 steps 4 and 5: upload the dictionaries and commit, in the main process."""
+        job = prep.job
+        while built is None:  # a label collision: a new index_id, built here (6.3)
+            job = self._new_job(job.tuples)
+            built = run_build_job(job)
+        self._state.add_pending_index(built.meta.index_id, prep.kind)
+        upload_index(self._store, built)
+        crash_point("build:after_index")
+
+        with self._maintenance:
+            # SPEC-QUESTION: 22  payloads deleted while closing go to the GC queue
+            self._state.commit_batch(
+                built.meta,
+                prep.region_id,
+                prep.ins_rids,
+                self._cfg.immediate_purge,
+                self._clock_ms(),
+            )
+        self._timers.built(prep.region_id, self._monotonic())
+        crash_point("build:after_commit")
         return built.meta
+
+    def build_batch(self) -> IndexMeta | None:
+        """Phase 1 force_batch: build every region whose chunk qualifies, now. Returns the
+        first index built, or None."""
+        built = self.build_all(force=True)
+        return built[0] if built else None
 
     # --- Consolidate (7.5) ------------------------------------------------------------
 
@@ -204,21 +397,28 @@ class PCS:
                 job = self._state.merge_job() or self._pick_merge()
                 if job is None:
                     return results
-                results.append(self._merge(*job))
+                result = self._merge(*job)
+                results.append(result)
                 self.collect_garbage()
 
     def _pick_merge(self) -> tuple[int, list[bytes]] | None:
-        by_level: dict[int, list[bytes]] = {}
+        """s indexes of one region at one level (P2 §7.4: merges never mix regions)."""
+        groups: dict[tuple[int, int], list[bytes]] = {}
         for entry in self._state.manifest():  # oldest first
-            by_level.setdefault(entry.level, []).append(entry.meta.index_id)
-        for level in sorted(by_level):
-            if len(by_level[level]) >= self._cfg.s:
-                old_ids = by_level[level][: self._cfg.s]
+            groups.setdefault((entry.level, entry.region_id), []).append(entry.meta.index_id)
+        for level, region in sorted(groups):
+            ids = groups[(level, region)]
+            if len(ids) >= self._cfg.s:
+                old_ids = ids[: self._cfg.s]
                 self._state.start_merge(level, old_ids)
                 return level, old_ids
         return None
 
     def _merge(self, level: int, old_ids: Sequence[bytes]) -> MergeResult:
+        regions = {e.region_id for e in self._state.manifest() if e.meta.index_id in old_ids}
+        if len(regions) != 1:  # P2 §12: merges never mix region_ids
+            raise RuntimeError("a merge must take indexes of exactly one region")
+        (region_id,) = regions
         with self._maintenance:
             self._drop_orphans(_MERGE)
 
@@ -234,20 +434,37 @@ class PCS:
             dels = {rid: t for (op, rid), t in tuples.items() if op is Op.DEL}
             entries = self._state.directory_entries([*ins, *dels])
 
-            # Step 3: cancel INS and DEL pairs
-            cancelled = ins.keys() & dels.keys()
-            kept_ins = [t for rid, t in ins.items() if rid not in cancelled]
-            for t in kept_ins:
-                if t.rid not in entries:
+            for rid in ins:
+                if rid not in entries:
                     raise RuntimeError("an indexed record has no directory entry")
-            # Step 4: keep a DEL only while its INS, elsewhere, is still DELETE_PENDING
-            kept_dels = [
-                t
-                for rid, t in dels.items()
-                if rid not in cancelled
-                and rid in entries
-                and entries[rid].state is RecordState.DELETE_PENDING
-            ]
+
+            def survivors_of(cancelled: set[bytes]) -> tuple[list[IndexTuple], list[IndexTuple]]:
+                """Steps 3 and 4 for a given cancel set: the INS kept, and each DEL kept
+                while its record is still DELETE_PENDING."""
+                kept_ins = [t for rid, t in ins.items() if rid not in cancelled]
+                kept_dels = [
+                    t
+                    for rid, t in dels.items()
+                    if rid not in cancelled
+                    and rid in entries
+                    and entries[rid].state is RecordState.DELETE_PENDING
+                ]
+                return kept_ins, kept_dels
+
+            # Step 3: cancel INS and DEL pairs
+            cancelled = set(ins.keys() & dels.keys())
+            kept_ins, kept_dels = survivors_of(cancelled)
+            # SPEC-QUESTION: 59  cancellation is optional (P2 §7.4): if the survivors would not
+            # qualify, cancel nothing, so the merged index still qualifies and the merge looks
+            # like any other. Delete-wins hides the kept pairs. Nothing surviving at all is the
+            # Phase 1 case of P1 7.5 step 6: no index, so nothing on the cloud to qualify.
+            survivors = kept_ins + kept_dels
+            survivor_vids = [entries[t.rid].vid for t in survivors]
+            if survivors and not batching.qualifies(
+                survivor_vids, self._cfg.n_min, self._cfg.k_min
+            ):
+                cancelled = set()
+                kept_ins, kept_dels = survivors_of(cancelled)
 
             # Step 5: rekey LIVE records; DELETE_PENDING ones keep the rid their tombstone has
             # SPEC-QUESTION: 26  which payloads are fetched here shows the CS which are pending
@@ -280,6 +497,7 @@ class PCS:
                 renames,
                 [t.rid for t in survivors if t.op is Op.INS],
                 [*cancelled, *renames, *unused],
+                region_id,
             )
         crash_point("merge:after_commit")
         return MergeResult(level, tuple(old_ids), meta, len(cancelled), len(renames))
@@ -354,13 +572,13 @@ class PCS:
         """Run once at startup, before serving. Deletes every index the manifest does not
         reference, finishes interrupted deletions, then completes an interrupted build
         (reusing its persisted ciphertexts) and an interrupted merge."""
-        with self._merge_lock, self._build_lock:
+        with self._merge_lock:
             orphans = self._state.pending_indexes()
             self._drop_orphans(None)
         collected = self.collect_garbage()
         built = 0
-        if self._state.has_closing():
-            built = int(self.build_batch() is not None)
+        for region in self._state.closing_regions():
+            built += int(self.build_region(region) is not None)
         merged = 0
         with self._merge_lock:
             job = self._state.merge_job()
@@ -423,7 +641,29 @@ class PCS:
     def _answer(
         self, snapshot: Snapshot, lo: int, hi: int, t1: int | None, t2: int | None
     ) -> list[Record]:
-        selected = self._selected([e.meta for e in snapshot.manifest], t1, t2)
+        return [Record(p.vid, p.ts, p.a, p.data) for _, p in self.live(snapshot, lo, hi, t1, t2)]
+
+    def live(
+        self,
+        snapshot: Snapshot,
+        lo: int,
+        hi: int,
+        t1: int | None,
+        t2: int | None,
+        regions: Collection[int] | None = None,
+        extra_dels: Collection[bytes] = (),
+    ) -> list[tuple[bytes, PayloadPlain]]:
+        """P1 7.4 steps 2 to 7 on a snapshot: (storage rid, payload) of each live record.
+
+        P2 §8: ``regions`` limits the indexes to those regions before P1 routing (step 5);
+        ``extra_dels`` are rids removed by unsent DELETEs (step 7.3), delete-wins like
+        tombstones. Raises IntegrityError.
+        """
+        manifest = snapshot.manifest
+        if regions is not None:
+            in_regions = set(regions)
+            manifest = tuple(e for e in manifest if e.region_id in in_regions)
+        selected = self._selected([e.meta for e in manifest], t1, t2)
         results = self._query_indexes(selected, lo, hi, t1, t2)
 
         # Combine, delete wins (step 5)
@@ -431,6 +671,7 @@ class PCS:
         buffer_ins = {r.rid: r for r in snapshot.buffer if r.op is Op.INS}
         dels = {t.rid for res in results for t in res.dels}
         dels.update(r.rid for r in snapshot.buffer if r.op is Op.DEL)
+        dels.update(extra_dels)
         live_index = {rid: t for rid, t in index_ins.items() if rid not in dels}
 
         # Fetch (step 6)
@@ -444,7 +685,7 @@ class PCS:
             found = dict(self._store.get_payloads(wanted))
 
         # Decrypt and check (step 7)
-        records: list[Record] = []
+        records: list[tuple[bytes, PayloadPlain]] = []
         for rid, t in live_index.items():
             blob = found.get(rid)
             if blob is None:
@@ -456,12 +697,21 @@ class PCS:
             plain = decode_payload(crypto.open_payload(self._keys.mk_pay, rid, blob), self._cfg.p)
             if plain.a != t.a or plain.ts != t.ts:
                 raise IntegrityError("payload header does not match its tuple")
-            records.append(Record(plain.vid, plain.ts, plain.a, plain.data))
+            records.append((rid, plain))
         for rid, row in buffer_ins.items():
             if rid not in dels and row.payload is not None:
-                plain = decode_payload(row.payload, self._cfg.p)
-                records.append(Record(plain.vid, plain.ts, plain.a, plain.data))
+                records.append((rid, decode_payload(row.payload, self._cfg.p)))
         return records
+
+    def snapshot(self, lo: int, hi: int, t1: int | None, t2: int | None, **kw: Any) -> Snapshot:
+        """acquire_snapshot with this PCS's clock; release with release_snapshot."""
+        return self._state.acquire_snapshot(lo, hi, t1, t2, self._monotonic(), **kw)
+
+    def release_snapshot(self, snapshot: Snapshot) -> None:
+        self._state.release_snapshot(snapshot.handle)
+
+    def expired(self, snapshot: Snapshot) -> bool:
+        return self._expired(snapshot)
 
     # --- Stats ------------------------------------------------------------------------
 

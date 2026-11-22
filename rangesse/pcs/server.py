@@ -27,16 +27,23 @@ from pydantic import BaseModel
 
 from rangesse import config
 from rangesse.crypto import (
+    HpkePrivateKey,
     IntegrityError,
     MasterKeys,
     hash_token,
     new_token,
+    seal_hpke_key,
     seal_master_keys,
     token_matches,
+    unseal_hpke_key,
     unseal_master_keys,
 )
 from rangesse.index import IndexMeta
-from rangesse.pcs.core import PCS, MergeResult, Record, SnapshotExpired
+from rangesse.pcs.core import PCS, DirectIngestDisabled, MergeResult, Record, SnapshotExpired
+from rangesse.pcs.fetch_tokens import FetchTokens
+from rangesse.pcs.ingest import FlushRejected, Ingest
+from rangesse.pcs.query import HttpRsuFetcher, LocationQuery, QueryError, Unreachable
+from rangesse.pcs.registry import Registry
 from rangesse.pcs.scheduler import Scheduler
 from rangesse.pcs.state import ROLE_DO, ROLE_DU, AlreadyDeleted, PCSState, UnknownRecord
 from rangesse.serving import (
@@ -69,15 +76,53 @@ class DeleteIn(BaseModel):
 
 
 class QueryIn(BaseModel):
+    """P2 §10: a location query names lat, lon and r (and optionally fields). Without them it
+    is the Phase 1 location-free query, available only with direct_ingest."""
+
     lo: int
     hi: int
     t1: int | None = None
     t2: int | None = None
+    lat: float | None = None
+    lon: float | None = None
+    r: float | None = None
+    fields: list[str] | None = None
 
 
 class UserIn(BaseModel):
     name: str
     role: Literal["do", "du"]
+
+
+class VehicleIn(BaseModel):
+    vid: str  # base64, 8 bytes
+    public_key: str  # base64, raw Ed25519 public key, 32 bytes
+
+
+class VidIn(BaseModel):
+    vid: str  # base64, 8 bytes
+
+
+class ResetIn(BaseModel):
+    vid: str  # base64, 8 bytes
+    next_seq: int
+
+
+class FlushIn(BaseModel):
+    """RSU to PCS flush (P2 §10); the format rangesse.rsu.server.HttpPcsLink sends."""
+
+    rsu_id: int
+    flush_id: str  # base64, 16 bytes
+    envelopes: list[str]  # base64, W_env bytes each
+
+
+class RsuIn(BaseModel):
+    rsu_id: int
+    lat: float
+    lon: float
+    coverage_m: float
+    region_id: int
+    url: str | None = None  # SPEC-QUESTION 62: where the PCS reads its buffer
 
 
 def _record(body: RecordIn) -> Record:
@@ -133,6 +178,11 @@ def _install_error_handlers(app: FastAPI) -> None:
     async def integrity(_: Request, __: Exception) -> JSONResponse:
         return _error(502, "integrity")
 
+    async def direct_off(_: Request, __: Exception) -> JSONResponse:
+        return _error(403, "direct_ingest is off")
+
+    app.add_exception_handler(DirectIngestDisabled, direct_off)
+
     async def expired(_: Request, __: Exception) -> JSONResponse:
         return _error(503, "snapshot expired, retry")
 
@@ -147,7 +197,12 @@ def _install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(httpx.HTTPError, cloud)
 
 
-def create_app(pcs: PCS, state: PCSState) -> FastAPI:
+def create_app(
+    pcs: PCS,
+    state: PCSState,
+    ingest: Ingest | None = None,
+    location: LocationQuery | None = None,
+) -> FastAPI:
     """The DO and DU endpoints."""
     app = FastAPI(title="rangesse PCS")
     _install_error_handlers(app)
@@ -190,14 +245,63 @@ def create_app(pcs: PCS, state: PCSState) -> FastAPI:
 
     @app.post("/du/query")
     def query(body: QueryIn, _: Annotated[str, Depends(as_du)]) -> dict[str, Any]:
-        records = pcs.query(body.lo, body.hi, body.t1, body.t2)
-        return {"records": [_record_out(r) for r in records]}
+        place = (body.lat, body.lon, body.r)
+        if all(v is None for v in place) and body.fields is None:
+            if not pcs.config.direct_ingest:  # P2 §10: the Phase 1 query is a baseline only
+                raise HTTPException(status_code=400, detail="a query needs lat, lon and r")
+            records = pcs.query(body.lo, body.hi, body.t1, body.t2)
+            return {"records": [_record_out(r) for r in records]}
+        if body.lat is None or body.lon is None or body.r is None:
+            raise HTTPException(status_code=400, detail="lat, lon and r go together")
+        if location is None:
+            raise HTTPException(status_code=501, detail="location queries are not configured")
+        try:
+            result = location.query(
+                body.lo, body.hi, body.t1, body.t2, body.lat, body.lon, body.r, body.fields
+            )
+        except Unreachable as exc:  # an RSU in range has no address (SPEC-QUESTION 62)
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        except QueryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "rows": [
+                {k: (b64e(v) if isinstance(v, bytes) else v) for k, v in row.items()}
+                for row in result.rows
+            ],
+            "incomplete_rsus": result.incomplete_rsus,
+            "as_of": result.as_of,
+        }
+
+    registry = Registry(state)
+
+    @app.post("/rsu/flush")
+    def flush(
+        body: FlushIn, authorization: Annotated[str | None, Header()] = None
+    ) -> dict[str, list[str]]:
+        """P2 §7.1. The RSU's bearer token fixes the forwarding rsu_id (step 1)."""
+        if ingest is None:
+            raise HTTPException(status_code=503, detail="ingest is not configured")
+        scheme, _, token = (authorization or "").partition(" ")
+        rsu = registry.rsu_for_token(token) if scheme.lower() == "bearer" else None
+        if rsu is None:
+            raise HTTPException(status_code=401, detail="not authorized")
+        try:
+            envelopes = [b64d(e) for e in body.envelopes]
+            acks = ingest.flush(rsu, body.rsu_id, b64d(body.flush_id), envelopes)
+        except (FlushRejected, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="flush rejected") from exc
+        return {"acks": [b64e(a) for a in acks]}
 
     return app
 
 
 def create_admin_app(
-    pcs: PCS, state: PCSState, admin_token_hash: str, scheduler: Scheduler | None = None
+    pcs: PCS,
+    state: PCSState,
+    admin_token_hash: str,
+    scheduler: Scheduler | None = None,
+    ingest: Ingest | None = None,
+    fetch_tokens: FetchTokens | None = None,
 ) -> FastAPI:
     """The admin calls of section 8. Every request must come from a loopback address and
     carry the admin bearer token (section 4); the server keeps only the token's hash."""
@@ -230,9 +334,85 @@ def create_admin_app(
             raise HTTPException(status_code=404, detail="no such user")
         return {"ok": True}
 
+    registry = Registry(state)
+
+    @app.post("/admin/vehicles")
+    def register_vehicle(body: VehicleIn) -> dict[str, Any]:
+        """P2 §10 register_vehicle."""
+        try:
+            entry = registry.register_vehicle(b64d(body.vid), b64d(body.public_key))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=409, detail="vehicle exists") from exc
+        return {"vid": body.vid, "status": entry.status.value}
+
+    @app.post("/admin/vehicles/revoke")
+    def revoke_vehicle(body: VidIn) -> dict[str, bool]:
+        """P2 §10 revoke_vehicle."""
+        if not registry.revoke_vehicle(b64d(body.vid)):
+            raise HTTPException(status_code=404, detail="no such vehicle")
+        return {"ok": True}
+
+    @app.post("/admin/rsus")
+    def register_rsu(body: RsuIn) -> dict[str, Any]:
+        """P2 §10 register_rsu. Returns, once, the RSU's flush token (stored only as a hash)
+        and the PCS's fetch token for it, which goes into the fetch token file; the RSU is
+        configured with its hash (SPEC-QUESTION 67). Without a fetch token file there is
+        nowhere to keep that token, so the call answers 501."""
+        if fetch_tokens is None:
+            raise HTTPException(status_code=501, detail="no --rsu-fetch-token-file configured")
+        try:
+            tokens = registry.register_rsu(
+                body.rsu_id, body.lat, body.lon, body.coverage_m, body.region_id, body.url
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=409, detail="rsu exists") from exc
+        fetch_tokens.set(body.rsu_id, tokens.fetch)
+        return {"rsu_id": body.rsu_id, "token": tokens.flush, "fetch_token": tokens.fetch}
+
     @app.post("/admin/force_batch")
     def force_batch() -> dict[str, Any]:
-        return {"index": _meta_out(pcs.build_batch())}
+        """Builds every region whose chunk qualifies, now (SPEC-QUESTION 58)."""
+        built = pcs.build_all(force=True)
+        return {"index": _meta_out(built[0] if built else None), "indexes": len(built)}
+
+    @app.get("/admin/alarms")
+    def list_alarms(since: int = 0) -> dict[str, Any]:
+        """P2 §10 list_alarms."""
+        return {
+            "alarms": [
+                {
+                    "id": a.id,
+                    "time": a.time_ms,
+                    "kind": a.kind,
+                    "vid": None if a.vid is None else b64e(a.vid),
+                    "seq": a.seq,
+                    "rsu_id": a.rsu_id,
+                    "region_id": a.region_id,
+                    "detail": a.detail,
+                }
+                for a in state.alarms(since)
+            ]
+        }
+
+    @app.post("/admin/vehicles/delete_records")
+    def delete_by_vid(body: VidIn) -> dict[str, int]:
+        """P2 §10 delete_by_vid: every live record of one vehicle."""
+        return {"deleted": pcs.delete_by_vid(b64d(body.vid))}
+
+    @app.post("/admin/vehicles/reset_chain")
+    def reset_vehicle_chain(body: ResetIn) -> dict[str, bool]:
+        """P2 §10 reset_vehicle_chain (SPEC-QUESTION 46)."""
+        if ingest is None:
+            raise HTTPException(status_code=503, detail="ingest is not configured")
+        try:
+            ingest.reset_vehicle_chain(b64d(body.vid), body.next_seq)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True}
 
     @app.post("/admin/force_consolidate")
     def force_consolidate() -> dict[str, Any]:
@@ -267,11 +447,38 @@ def load_or_create_keys(path: Path, passphrase: bytes) -> MasterKeys:
     return keys
 
 
+def load_or_create_hpke_key(path: Path, passphrase: bytes) -> HpkePrivateKey:
+    """Unseal the PCS's HPKE private key, or generate and seal it on first start (P2 §4).
+
+    The public key, which vehicles receive out of band, is written next to it as
+    ``<path>.pub`` (32 raw bytes, hex).
+    """
+    if path.exists():
+        key = unseal_hpke_key(path.read_bytes(), passphrase)
+    else:
+        key = HpkePrivateKey.generate()
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(seal_hpke_key(key, passphrase))
+    path.with_name(path.name + ".pub").write_text(key.public_bytes().hex() + "\n")
+    return key
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="rangesse PCS (trusted private cloud)")
     parser.add_argument("--config", help="TOML file; RANGESSE_* variables override it")
     parser.add_argument("--state", required=True, help="SQLite file for the PCS state")
     parser.add_argument("--keys", required=True, help="sealed master-key file (created if absent)")
+    parser.add_argument(
+        "--hpke-key", help="sealed HPKE private-key file (created if absent; Phase 2 ingest)"
+    )
+    # SPEC-QUESTION: 67  one fetch token per RSU
+    parser.add_argument(
+        "--rsu-fetch-token-file",
+        help="JSON map rsu_id -> the token the PCS presents to that RSU for fetch_unsent; "
+        "register_rsu adds to it (created if missing)",
+    )
+    parser.add_argument("--rsu-ca-file", help="CA bundle to verify the RSUs' TLS certificates")
     parser.add_argument("--cs-url", required=True)
     parser.add_argument("--cs-token-file", required=True)
     parser.add_argument("--cs-ca-file", help="CA bundle to verify the CS's TLS certificate")
@@ -292,6 +499,9 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(f"{PASSPHRASE_ENV} must be set")
     cfg = config.load(args.config)
     keys = load_or_create_keys(Path(args.keys), passphrase.encode("utf-8"))
+    hpke_key = None
+    if args.hpke_key:
+        hpke_key = load_or_create_hpke_key(Path(args.hpke_key), passphrase.encode("utf-8"))
     state = PCSState(args.state)
     admin_token_hash = hash_token(Path(args.admin_token_file).read_text().strip())
     store = HttpStorage(
@@ -301,10 +511,27 @@ def main(argv: list[str] | None = None) -> None:
     )
     pcs = PCS(cfg, keys, state, store)
     pcs.recover()
-    scheduler = None if args.no_scheduler else Scheduler(pcs, cfg.delta_s)
+    ingest = None if hpke_key is None else Ingest(pcs, state, Registry(state), hpke_key)
+    location = None
+    fetcher = None
+    fetch_tokens = FetchTokens(args.rsu_fetch_token_file) if args.rsu_fetch_token_file else None
+    if hpke_key is not None and fetch_tokens is not None:
+        # SPEC-QUESTION: 62  RSU addresses come from the registry
+        fetcher = HttpRsuFetcher(
+            Registry(state),
+            fetch_tokens,
+            timeout_s=cfg.fetch_timeout_s,
+            verify=args.rsu_ca_file if args.rsu_ca_file else True,
+        )
+        location = LocationQuery(pcs, state, Registry(state), hpke_key, fetcher)
+    extra = [] if ingest is None else [ingest.check_gaps]
+    # P2 §7.3: the batching rule is checked every second; it waits for Delta itself
+    scheduler = None if args.no_scheduler else Scheduler(pcs, 1.0, extra)
 
     tls = (args.tls_cert, args.tls_key)
-    admin_app = create_admin_app(pcs, state, admin_token_hash, scheduler)
+    admin_app = create_admin_app(
+        pcs, state, admin_token_hash, scheduler, ingest, fetch_tokens=fetch_tokens
+    )
     admin_sock = listening_socket("127.0.0.1", args.admin_port)
     admin = uvicorn.Server(server_config(admin_app, "127.0.0.1", args.admin_port, *tls))
     admin_thread = threading.Thread(
@@ -316,13 +543,18 @@ def main(argv: list[str] | None = None) -> None:
         admin_thread.start()
         while not admin.started and admin_thread.is_alive():
             time.sleep(0.05)
-        serve(create_app(pcs, state), args.host, args.port, *tls)
+        serve(create_app(pcs, state, ingest, location), args.host, args.port, *tls)
     finally:
         admin.should_exit = True
         admin_thread.join(10)
         admin_sock.close()
         if scheduler is not None:
             scheduler.stop()
+        if location is not None:
+            location.close()
+        if fetcher is not None:
+            fetcher.close()
+        pcs.close()
         store.close()
         state.close()
 

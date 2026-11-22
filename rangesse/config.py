@@ -46,6 +46,25 @@ class Config:
     t_skew_ms: int = 5 * 60 * 1000
     # SPEC-QUESTION: 7  a query snapshot holds back old-index deletion for at most this long
     snapshot_timeout_s: float = 60.0
+    # Phase 2, P2 §3. T and n_flush are RSU settings, A is a vehicle setting; the rest are
+    # PCS settings. One Config type serves all three parties.
+    flush_interval_s: float = 10.0  # T: an RSU flushes every T seconds ...
+    n_flush: int = 256  # ... or when n_flush envelopes are waiting
+    flush_timeout_s: float = 30.0  # an RSU resends an unacknowledged flush after this long
+    n_min: int = 256  # fewest tuples in any index
+    k_min: int = 10  # fewest distinct vehicles in any index
+    resend_after_s: float = 30.0  # A: a vehicle resends through another RSU after this long
+    # SPEC-QUESTION: 57  resends after the first copy; then the record is reported undelivered
+    max_resends: int = 3
+    fresh_window_s: float | None = None  # L: None means T + A
+    gap_timeout_s: float = 600.0  # G: a sequence gap open longer than this raises an alarm
+    r_max_m: float = 2000.0  # largest query radius, metres
+    fetch_timeout_s: float = 2.0  # how long a query waits for one RSU's fetch_unsent
+    ack_retention_s: float = 600.0  # how long an RSU keeps an ack for its vehicle
+    # P2 §10: Phase 1 DO insert and location-free query, for baselines only
+    direct_ingest: bool = False
+    # SPEC-QUESTION: 55  size of the per-region build pool (E8); not named in the spec
+    build_workers: int = 1
     # Section 11: logging of tokens / plaintext only with this flag
     debug: bool = False
     # Section 11: a seed may replace the CSPRNG in test builds only
@@ -59,6 +78,13 @@ class Config:
     def big_m(self) -> int:
         """M = 2^h, the TDAG1 domain."""
         return 1 << self.h
+
+    @property
+    def fresh_window(self) -> float:
+        """L, in seconds: a query reads RSU buffers if t2 >= now - L (P2 §3)."""
+        if self.fresh_window_s is None:
+            return self.flush_interval_s + self.resend_after_s
+        return self.fresh_window_s
 
     @property
     def max_data_len(self) -> int:
@@ -92,8 +118,33 @@ class Config:
             raise ConfigError("snapshot_timeout_s must be positive")
         if self.t_late_ms < 0 or self.t_skew_ms < 0:
             raise ConfigError("t_late_ms and t_skew_ms must be non-negative")
+        self._validate_phase2()
         if self.rng_seed is not None and not self.test_mode:
             raise ConfigError("rng_seed is refused unless test_mode is set")
+
+    def _validate_phase2(self) -> None:
+        for name in (
+            "flush_interval_s",
+            "flush_timeout_s",
+            "resend_after_s",
+            "gap_timeout_s",
+            "r_max_m",
+            "fetch_timeout_s",
+            "ack_retention_s",
+        ):
+            if getattr(self, name) <= 0:
+                raise ConfigError(f"{name} must be positive")
+        if self.fresh_window_s is not None and self.fresh_window_s < 0:
+            raise ConfigError("fresh_window_s must be non-negative")
+        if self.max_resends < 0:
+            raise ConfigError("max_resends must be non-negative")
+        if self.n_flush < 1 or self.n_min < 1 or self.k_min < 1 or self.build_workers < 1:
+            raise ConfigError("n_flush, n_min, k_min and build_workers must be at least 1")
+        # SPEC-QUESTION: 54
+        if self.k_min > self.n_min:
+            raise ConfigError("k_min must not exceed n_min")
+        if self.b_max < self.n_min:
+            raise ConfigError("b_max must be at least n_min")
 
     def replace(self, **changes: Any) -> Config:
         return dataclasses.replace(self, **changes)
@@ -102,6 +153,8 @@ class Config:
 def _parse_env(name: str, raw: str, current: Any) -> Any:
     if name == "rng_seed":
         return None if raw.strip().lower() in ("", "none") else int(raw)
+    if name == "fresh_window_s":
+        return None if raw.strip().lower() in ("", "none") else float(raw)
     if isinstance(current, bool):
         low = raw.strip().lower()
         if low in ("1", "true", "yes", "on"):
@@ -137,3 +190,9 @@ def load(path: str | Path | None = None, env: Mapping[str, str] | None = None) -
         if raw is not None:
             values[name] = _parse_env(name, raw, values.get(name, getattr(defaults, name)))
     return Config(**values)
+
+
+def phase1(**changes: Any) -> Config:
+    """The Phase 1 baseline (P2 §10, SPEC-QUESTION 48): the DO insert and location-free query
+    on, and no anonymity thresholds, so a batch is the oldest min(B_max, all) tuples as in P1."""
+    return Config(**{"direct_ingest": True, "n_min": 1, "k_min": 1, **changes})

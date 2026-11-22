@@ -358,7 +358,7 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     deterministic. The test-9 oracle uses the same rule. With an honest vehicle the copies carry the same content;
     an equivocating vehicle's copies are not detected at query time, which changes no state. (`rangesse/pcs/query.py`)
     *Resolution:* accepted as is.
-64. **Open.** **Losses in a vehicle's tail raise no alarm (P2 §7.2 gap alarms vs §13.2 test 12).** A gap opens only
+64. **[Resolved]** **Losses in a vehicle's tail raise no alarm (P2 §7.2 gap alarms vs §13.2 test 12).** A gap opens only
     when a later seq arrives. If a faulty RSU drops a vehicle's last records and nothing later from that vehicle
     reaches the PCS, the loss is neither recovered nor alarmed. The vehicle itself reports them undelivered after
     max_resends. In simulation this happens when a slow vehicle spends the end of a run inside a dropping RSU's
@@ -367,3 +367,5 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     with no later ingested seq from the same vehicle, which it counts separately. Options to close it: a vehicle
     heartbeat, or an alarm when a vehicle falls silent for longer than G. Both are new features, so not added.
     (`tests/test_sim.py`)
+    *Resolution:* no new feature. The spec will state that a vehicle's last records lost by an RSU are detected
+    when that vehicle next transmits. Test 12 keeps counting tail losses separately.

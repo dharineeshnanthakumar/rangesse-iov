@@ -1,4 +1,4 @@
-# Range-SSE Phase 2 Protocol Specification (v0.1.4)
+# Range-SSE Phase 2 Protocol Specification (v0.1.5)
 
 Nov 21, 2026 · @Saran Prithvick
 
@@ -198,7 +198,7 @@ The PCS maps the point and radius to a set of RSUs, searches only their regions'
 **Steps**
 
 1. Authenticate the DU, check the ACL, and validate the input.
-2. **RSU selection:** S = every RSU with haversine distance from (lat, lon) to the RSU ≤ r + its coverage radius. R = the region\_ids of S. If S is empty, return no rows and send nothing.
+2. **RSU selection:** S = every RSU with haversine distance from (lat, lon) to the RSU ≤ r + its coverage radius. R = the region\_ids of S. If S is empty, return no rows and send nothing. If any RSU in S has no address in the registry, answer 501, whether or not the window reaches the present (#62).
 3. **Unsent records first:** if t2 ≥ now − L, call fetch\_unsent on every RSU in S in parallel, waiting at most fetch\_timeout for each. For each returned envelope, run 7.2 steps 1 to 4 (the origin check uses the RSU being read) and the RECORD content check, but change no state and send no ack. Keep RECORDs as candidate tuples carrying (vid, seq), and DELETEs as (vid, handle). List RSUs that time out in incomplete\_rsus. Reading the RSUs before taking the snapshot means an envelope missing from the fetch was acknowledged earlier, so it is already in the snapshot (#42).
 4. **Snapshot:** the manifest, the staging and closing buffers of R (P1 §7.4 step 2), and the chain table.
 5. **Index selection:** indexes whose region\_id is in R, then P1 routing (route = scoped or all) within those.
@@ -311,7 +311,7 @@ Phase 2 is done when every test below passes in both I1 modes and both routing m
 9. **Oracle** (property test): random layouts, vehicles, records, deletes, flush timings and queries, including windows reaching the present and records in transit. Every result equals a plaintext oracle over the records whose RSU is in S.
 10. **fetch\_unsent pattern:** the same S and window always produce the same calls, whatever the buffers hold.
 11. **RSU trace:** only the fields of Section 11, and no vid, handle, speed or timestamp bytes; RSU code imports no decoder (Section 12).
-12. **Faulty RSUs:** every injected fault is either recovered or raises an alarm within G. Envelopes withheld from fetch\_unsent are missed by that query without notice, and are ingested later (#50).
+12. **Faulty RSUs:** every injected fault is either recovered or raises an alarm within G. Envelopes withheld from fetch\_unsent are missed by that query without notice, and are ingested later (#50). Losses after a vehicle's last transmission open no gap until it transmits again, and are counted separately (#64).
 13. **Delete authorization:** another vehicle's handle is refused, and tombstones go to the record's own region.
 14. **Recovery:** P1 test 8 extended with crashes during flush handling and batching.
 15. **Unreachable RSU:** a query lists it in incomplete\_rsus and still returns everything else.
@@ -325,7 +325,7 @@ Phase 2 is done when every test below passes in both I1 modes and both routing m
 
 ## 14. Out of scope and open items
 
-**Out of scope for Phase 2:** direct delivery of payloads to the DU; per-RSU n\_min and k\_min; grouping RSUs into larger regions (the region map supports it, but it is not evaluated); fine-grained location and multi-attribute indexes (Phase 3); radio-layer privacy; verifying cloud results; collusion between RSUs and the cloud.
+**Out of scope for Phase 2:** direct delivery of payloads to the DU; per-RSU n\_min and k\_min; grouping RSUs into larger regions (the region map supports it, but it is not evaluated); fine-grained location and multi-attribute indexes (Phase 3); radio-layer privacy; verifying cloud results; collusion between RSUs and the cloud; detecting records an RSU dropped after a vehicle's last transmission, which are detected only when that vehicle next transmits (#64).
 
 **Open items**
 
@@ -350,3 +350,5 @@ v0.1.2: dummy acks for refused envelopes, and max\_resends on the vehicle; §11 
 v0.1.3: force\_batch skips only timing (#58); optional cancellation keeps merged indexes qualifying (#59); envelopes below a reset point (#60); Delta timers persisted (#61). Sections 7.2, 7.3 and 7.4.
 
 v0.1.4: RSU addresses in the registry (#62); lowest rsu\_id for duplicate unsent copies (#63). Sections 4, 8 and 10.
+
+v0.1.5: 501 when an RSU in range has no address (#62); tail losses detected on the vehicle's next transmission (#64). Sections 8, 13 and 14.

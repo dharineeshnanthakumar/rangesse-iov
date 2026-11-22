@@ -464,6 +464,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--hpke-key", help="sealed HPKE private-key file (created if absent; Phase 2 ingest)"
     )
+    # SPEC-QUESTION: 67  one fetch token, presented to every RSU
     parser.add_argument(
         "--rsu-fetch-token-file", help="the token the PCS presents to RSUs for fetch_unsent"
     )

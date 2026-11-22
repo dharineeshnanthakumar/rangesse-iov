@@ -273,6 +273,7 @@ class PCS:
         metas: list[IndexMeta] = []
         with ExitStack() as locks:
             prepared: list[_Prepared] = []
+            # SPEC-QUESTION: 65  only the dictionary build runs in parallel
             for region_id in sorted(regions):  # SPEC-QUESTION: 55  lock order: region id
                 locks.enter_context(self._region_lock(region_id))
                 prep = self._prepare_build(region_id, force)

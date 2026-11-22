@@ -25,6 +25,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+# SPEC-QUESTION: 66  flush_failed is not in P2 §6's event list
 EVENTS = ("submit", "ack_request", "flush_sent", "flush_acked", "flush_failed", "fetch_unsent")
 TRACE_FIELDS = (
     "time",

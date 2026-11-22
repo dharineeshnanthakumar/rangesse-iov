@@ -341,3 +341,14 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     (`region_build`, written in the build's commit transaction), so Delta since the last build survives a
     restart. Only a never-built region's first-staged time is kept in memory. (`rangesse/pcs/state.py`
     `commit_batch`, `rangesse/pcs/core.py`)
+62. **Open.** **Where does the PCS find each RSU for fetch_unsent (P2 §4, §10)?** The RSU registry holds position,
+    coverage, region and a token hash, but no address, and register_rsu takes none. *Reading for now:* addresses
+    are PCS configuration rather than registry content. The PCS server takes `--rsu-urls` (a JSON map from rsu_id
+    to base URL) and `--rsu-fetch-token-file` (the one token the PCS presents to every RSU; #54). Location queries
+    are off (501) unless both are given. The alternative is an address column in the registry, set by
+    register_rsu. (`rangesse/pcs/server.py`, `rangesse/pcs/query.py` `HttpRsuFetcher`)
+63. **Open.** **Which unsent copy wins (P2 §8 step 7.4)?** Two unsent copies of one (vid, seq), read from two RSUs
+    in S (a resend not yet flushed anywhere), give one row, but §8 does not say whose rsu_id it carries.
+    *Reading for now:* the copy read from the lowest rsu_id (then the lowest digest), so the result is
+    deterministic. The test-9 oracle uses the same rule. With an honest vehicle the copies carry the same content;
+    an equivocating vehicle's copies are not detected at query time, which changes no state. (`rangesse/pcs/query.py`)

@@ -17,12 +17,56 @@ from rangesse.pcs.core import PCS
 from rangesse.pcs.ingest import Ingest
 from rangesse.pcs.registry import Registry, RsuEntry
 from rangesse.pcs.state import PCSState
+from rangesse.storage.api import DictName, Pair, PayloadItem
 from rangesse.storage.memory import MemoryStorage
 from rangesse.vehicle.client import Copy, Pending, Vehicle
 from tests.p2_helpers import vid_of
 from tests.pcs_helpers import KEYS, NOW, Clock, index_tuples
 
 PCS_KEY = HpkePrivateKey(bytes(range(32)))
+
+
+class RecordingStore(MemoryStorage):
+    """Records the names of the storage calls made while ``recording`` is on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.recording = False
+        self.calls: list[str] = []
+        self.searched: list[bytes] = []  # index_ids searched, always recorded
+
+    def _note(self, name: str) -> None:
+        if self.recording:
+            self.calls.append(name)
+
+    def put_payloads(self, items: Sequence[PayloadItem]) -> None:
+        self._note("put_payloads")
+        super().put_payloads(items)
+
+    def get_payloads(self, rids: Sequence[bytes]) -> list[tuple[bytes, bytes | None]]:
+        self._note("get_payloads")
+        return super().get_payloads(rids)
+
+    def delete_payloads(self, rids: Sequence[bytes]) -> None:
+        self._note("delete_payloads")
+        super().delete_payloads(rids)
+
+    def put_dict(self, index_id: bytes, name: DictName, entries: Sequence[Pair]) -> None:
+        self._note(f"put_dict:{name}")
+        super().put_dict(index_id, name, entries)
+
+    def dump_dict(self, index_id: bytes, name: DictName) -> list[Pair]:
+        self._note(f"dump_dict:{name}")
+        return super().dump_dict(index_id, name)
+
+    def search(self, index_id: bytes, name: DictName, token: bytes) -> list[bytes]:
+        self._note(f"search:{name}")
+        self.searched.append(index_id)
+        return super().search(index_id, name, token)
+
+    def delete_index(self, index_id: bytes) -> None:
+        self._note("delete_index")
+        super().delete_index(index_id)
 
 
 def p2_config(**kw: object) -> Config:

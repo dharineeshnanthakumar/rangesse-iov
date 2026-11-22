@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Any
 
 from rangesse import crypto
 from rangesse.config import Config
@@ -553,7 +554,29 @@ class PCS:
     def _answer(
         self, snapshot: Snapshot, lo: int, hi: int, t1: int | None, t2: int | None
     ) -> list[Record]:
-        selected = self._selected([e.meta for e in snapshot.manifest], t1, t2)
+        return [Record(p.vid, p.ts, p.a, p.data) for _, p in self.live(snapshot, lo, hi, t1, t2)]
+
+    def live(
+        self,
+        snapshot: Snapshot,
+        lo: int,
+        hi: int,
+        t1: int | None,
+        t2: int | None,
+        regions: Collection[int] | None = None,
+        extra_dels: Collection[bytes] = (),
+    ) -> list[tuple[bytes, PayloadPlain]]:
+        """P1 7.4 steps 2 to 7 on a snapshot: (storage rid, payload) of each live record.
+
+        P2 §8: ``regions`` limits the indexes to those regions before P1 routing (step 5);
+        ``extra_dels`` are rids removed by unsent DELETEs (step 7.3), delete-wins like
+        tombstones. Raises IntegrityError.
+        """
+        manifest = snapshot.manifest
+        if regions is not None:
+            in_regions = set(regions)
+            manifest = tuple(e for e in manifest if e.region_id in in_regions)
+        selected = self._selected([e.meta for e in manifest], t1, t2)
         results = self._query_indexes(selected, lo, hi, t1, t2)
 
         # Combine, delete wins (step 5)
@@ -561,6 +584,7 @@ class PCS:
         buffer_ins = {r.rid: r for r in snapshot.buffer if r.op is Op.INS}
         dels = {t.rid for res in results for t in res.dels}
         dels.update(r.rid for r in snapshot.buffer if r.op is Op.DEL)
+        dels.update(extra_dels)
         live_index = {rid: t for rid, t in index_ins.items() if rid not in dels}
 
         # Fetch (step 6)
@@ -574,7 +598,7 @@ class PCS:
             found = dict(self._store.get_payloads(wanted))
 
         # Decrypt and check (step 7)
-        records: list[Record] = []
+        records: list[tuple[bytes, PayloadPlain]] = []
         for rid, t in live_index.items():
             blob = found.get(rid)
             if blob is None:
@@ -586,12 +610,21 @@ class PCS:
             plain = decode_payload(crypto.open_payload(self._keys.mk_pay, rid, blob), self._cfg.p)
             if plain.a != t.a or plain.ts != t.ts:
                 raise IntegrityError("payload header does not match its tuple")
-            records.append(Record(plain.vid, plain.ts, plain.a, plain.data))
+            records.append((rid, plain))
         for rid, row in buffer_ins.items():
             if rid not in dels and row.payload is not None:
-                plain = decode_payload(row.payload, self._cfg.p)
-                records.append(Record(plain.vid, plain.ts, plain.a, plain.data))
+                records.append((rid, decode_payload(row.payload, self._cfg.p)))
         return records
+
+    def snapshot(self, lo: int, hi: int, t1: int | None, t2: int | None, **kw: Any) -> Snapshot:
+        """acquire_snapshot with this PCS's clock; release with release_snapshot."""
+        return self._state.acquire_snapshot(lo, hi, t1, t2, self._monotonic(), **kw)
+
+    def release_snapshot(self, snapshot: Snapshot) -> None:
+        self._state.release_snapshot(snapshot.handle)
+
+    def expired(self, snapshot: Snapshot) -> bool:
+        return self._expired(snapshot)
 
     # --- Stats ------------------------------------------------------------------------
 

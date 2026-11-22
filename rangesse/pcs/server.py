@@ -12,6 +12,7 @@ base64.
 """
 
 import argparse
+import json
 import os
 import sys
 import threading
@@ -41,6 +42,7 @@ from rangesse.crypto import (
 from rangesse.index import IndexMeta
 from rangesse.pcs.core import PCS, DirectIngestDisabled, MergeResult, Record, SnapshotExpired
 from rangesse.pcs.ingest import FlushRejected, Ingest
+from rangesse.pcs.query import HttpRsuFetcher, LocationQuery, QueryError
 from rangesse.pcs.registry import Registry
 from rangesse.pcs.scheduler import Scheduler
 from rangesse.pcs.state import ROLE_DO, ROLE_DU, AlreadyDeleted, PCSState, UnknownRecord
@@ -74,10 +76,17 @@ class DeleteIn(BaseModel):
 
 
 class QueryIn(BaseModel):
+    """P2 §10: a location query names lat, lon and r (and optionally fields). Without them it
+    is the Phase 1 location-free query, available only with direct_ingest."""
+
     lo: int
     hi: int
     t1: int | None = None
     t2: int | None = None
+    lat: float | None = None
+    lon: float | None = None
+    r: float | None = None
+    fields: list[str] | None = None
 
 
 class UserIn(BaseModel):
@@ -187,7 +196,12 @@ def _install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(httpx.HTTPError, cloud)
 
 
-def create_app(pcs: PCS, state: PCSState, ingest: Ingest | None = None) -> FastAPI:
+def create_app(
+    pcs: PCS,
+    state: PCSState,
+    ingest: Ingest | None = None,
+    location: LocationQuery | None = None,
+) -> FastAPI:
     """The DO and DU endpoints."""
     app = FastAPI(title="rangesse PCS")
     _install_error_handlers(app)
@@ -230,8 +244,30 @@ def create_app(pcs: PCS, state: PCSState, ingest: Ingest | None = None) -> FastA
 
     @app.post("/du/query")
     def query(body: QueryIn, _: Annotated[str, Depends(as_du)]) -> dict[str, Any]:
-        records = pcs.query(body.lo, body.hi, body.t1, body.t2)
-        return {"records": [_record_out(r) for r in records]}
+        place = (body.lat, body.lon, body.r)
+        if all(v is None for v in place) and body.fields is None:
+            if not pcs.config.direct_ingest:  # P2 §10: the Phase 1 query is a baseline only
+                raise HTTPException(status_code=400, detail="a query needs lat, lon and r")
+            records = pcs.query(body.lo, body.hi, body.t1, body.t2)
+            return {"records": [_record_out(r) for r in records]}
+        if body.lat is None or body.lon is None or body.r is None:
+            raise HTTPException(status_code=400, detail="lat, lon and r go together")
+        if location is None:
+            raise HTTPException(status_code=501, detail="location queries are not configured")
+        try:
+            result = location.query(
+                body.lo, body.hi, body.t1, body.t2, body.lat, body.lon, body.r, body.fields
+            )
+        except QueryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "rows": [
+                {k: (b64e(v) if isinstance(v, bytes) else v) for k, v in row.items()}
+                for row in result.rows
+            ],
+            "incomplete_rsus": result.incomplete_rsus,
+            "as_of": result.as_of,
+        }
 
     registry = Registry(state)
 
@@ -426,6 +462,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--hpke-key", help="sealed HPKE private-key file (created if absent; Phase 2 ingest)"
     )
+    parser.add_argument(
+        "--rsu-urls", help="JSON file {rsu_id: base URL} for fetch_unsent (SPEC-QUESTION 62)"
+    )
+    parser.add_argument(
+        "--rsu-fetch-token-file", help="the token the PCS presents to RSUs for fetch_unsent"
+    )
+    parser.add_argument("--rsu-ca-file", help="CA bundle to verify the RSUs' TLS certificates")
     parser.add_argument("--cs-url", required=True)
     parser.add_argument("--cs-token-file", required=True)
     parser.add_argument("--cs-ca-file", help="CA bundle to verify the CS's TLS certificate")
@@ -459,6 +502,17 @@ def main(argv: list[str] | None = None) -> None:
     pcs = PCS(cfg, keys, state, store)
     pcs.recover()
     ingest = None if hpke_key is None else Ingest(pcs, state, Registry(state), hpke_key)
+    location = None
+    fetcher = None
+    if hpke_key is not None and args.rsu_urls and args.rsu_fetch_token_file:
+        urls = {int(k): str(v) for k, v in json.loads(Path(args.rsu_urls).read_text()).items()}
+        fetcher = HttpRsuFetcher(
+            urls,
+            Path(args.rsu_fetch_token_file).read_text().strip(),
+            timeout_s=cfg.fetch_timeout_s,
+            verify=args.rsu_ca_file if args.rsu_ca_file else True,
+        )
+        location = LocationQuery(pcs, state, Registry(state), hpke_key, fetcher)
     extra = [] if ingest is None else [ingest.check_gaps]
     # P2 §7.3: the batching rule is checked every second; it waits for Delta itself
     scheduler = None if args.no_scheduler else Scheduler(pcs, 1.0, extra)
@@ -476,13 +530,17 @@ def main(argv: list[str] | None = None) -> None:
         admin_thread.start()
         while not admin.started and admin_thread.is_alive():
             time.sleep(0.05)
-        serve(create_app(pcs, state, ingest), args.host, args.port, *tls)
+        serve(create_app(pcs, state, ingest, location), args.host, args.port, *tls)
     finally:
         admin.should_exit = True
         admin_thread.join(10)
         admin_sock.close()
         if scheduler is not None:
             scheduler.stop()
+        if location is not None:
+            location.close()
+        if fetcher is not None:
+            fetcher.close()
         store.close()
         state.close()
 

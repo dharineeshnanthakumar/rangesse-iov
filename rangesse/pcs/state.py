@@ -23,7 +23,7 @@ import struct
 import threading
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import NamedTuple
@@ -276,6 +276,10 @@ class Snapshot:
     epoch: int  # manifest version this snapshot saw
     handle: int  # for release_snapshot
     started: float  # monotonic seconds
+    # P2 §8 step 4: which of the asked (vid, seq) are in the chain table, and the
+    # directory's (storage rid, vid) of each asked handle that exists
+    chain_present: frozenset[tuple[bytes, int]] = frozenset()
+    handle_owners: Mapping[bytes, tuple[bytes, bytes]] = field(default_factory=dict)
 
 
 def _encode_c(c: tuple[int, ...] | None) -> bytes | None:
@@ -745,11 +749,23 @@ class PCSState:
     # --- Query (7.4) and snapshots ------------------------------------------------------
 
     def acquire_snapshot(
-        self, lo: int, hi: int, t1: int | None, t2: int | None, now: float
+        self,
+        lo: int,
+        hi: int,
+        t1: int | None,
+        t2: int | None,
+        now: float,
+        regions: Collection[int] | None = None,
+        chain_keys: Collection[tuple[bytes, int]] = (),
+        handles: Collection[bytes] = (),
     ) -> Snapshot:
         """Read the manifest and the matching buffer rows atomically (SPEC-QUESTION 17), and
         register the snapshot so that nothing it references is deleted (SPEC-QUESTION 7).
-        The caller must call release_snapshot."""
+        The caller must call release_snapshot.
+
+        P2 §8 step 4: ``regions`` limits the buffer rows to those regions (None: all), and
+        the chain table and directory are read for the given keys in the same snapshot.
+        """
         with self._lock:
             manifest = self.manifest()
             rows = self._conn.execute(
@@ -757,10 +773,41 @@ class PCSState:
                 "WHERE a BETWEEN ? AND ? AND (? IS NULL OR ts >= ?) AND (? IS NULL OR ts <= ?)",
                 (lo, hi, t1, t1, t2, t2),
             ).fetchall()
+            buffer = tuple(_row(r) for r in rows)
+            if regions is not None:
+                wanted = set(regions)
+                buffer = tuple(r for r in buffer if r.region_id in wanted)
+            present = frozenset(
+                key
+                for key in chain_keys
+                if self._conn.execute(
+                    "SELECT 1 FROM chain WHERE vid = ? AND seq = ?", key
+                ).fetchone()
+                is not None
+            )
+            owners: dict[bytes, tuple[bytes, bytes]] = {}
+            for h in handles:
+                row = self._conn.execute(
+                    "SELECT rid, vid FROM directory WHERE handle = ?", (h,)
+                ).fetchone()
+                if row is not None:
+                    owners[h] = (bytes(row[0]), bytes(row[1]))
             handle = self._next_handle
             self._next_handle += 1
             self._active[handle] = (self._epoch, now)
-            return Snapshot(manifest, tuple(_row(r) for r in rows), self._epoch, handle, now)
+            return Snapshot(manifest, buffer, self._epoch, handle, now, present, owners)
+
+    def rsu_ids(self, keys: Collection[tuple[bytes, int]]) -> dict[tuple[bytes, int], int | None]:
+        """The forwarding rsu_id of records by (vid, seq) (P2 §5.3, §8 step 8)."""
+        out: dict[tuple[bytes, int], int | None] = {}
+        with self._lock:
+            for vid, seq in keys:
+                row = self._conn.execute(
+                    "SELECT rsu_id FROM directory WHERE vid = ? AND seq = ?", (vid, seq)
+                ).fetchone()
+                if row is not None:
+                    out[(vid, seq)] = row[0]
+        return out
 
     def release_snapshot(self, handle: int) -> None:
         with self._lock:

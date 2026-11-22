@@ -20,10 +20,10 @@ from rangesse.encoding import PayloadPlain, encode_payload
 from rangesse.envelope import AckStatus
 from rangesse.pcs import batching
 from rangesse.pcs.state import NewRecord
-from rangesse.storage.api import DictName, Pair, PayloadItem
+from rangesse.storage.api import PayloadItem
 from rangesse.storage.memory import MemoryStorage
 from tests.p2_helpers import vid_of
-from tests.p2_pcs import Net, p2_config
+from tests.p2_pcs import Net, RecordingStore, p2_config
 from tests.pcs_helpers import NOW, check_cs_matches_state, index_tuples
 
 MODES = [(m, r) for m in ("local", "remote") for r in ("all", "scoped")]
@@ -296,43 +296,6 @@ def test_a_merge_across_regions_is_refused() -> None:
 
 
 # --- SPEC-QUESTION 59: cancellation is optional (P2 §7.4) --------------------------------------
-
-
-class RecordingStore(MemoryStorage):
-    """Records the names of the storage calls made while ``recording`` is on."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.recording = False
-        self.calls: list[str] = []
-
-    def _note(self, name: str) -> None:
-        if self.recording:
-            self.calls.append(name)
-
-    def put_payloads(self, items: Sequence[PayloadItem]) -> None:
-        self._note("put_payloads")
-        super().put_payloads(items)
-
-    def get_payloads(self, rids: Sequence[bytes]) -> list[tuple[bytes, bytes | None]]:
-        self._note("get_payloads")
-        return super().get_payloads(rids)
-
-    def delete_payloads(self, rids: Sequence[bytes]) -> None:
-        self._note("delete_payloads")
-        super().delete_payloads(rids)
-
-    def put_dict(self, index_id: bytes, name: DictName, entries: Sequence[Pair]) -> None:
-        self._note(f"put_dict:{name}")
-        super().put_dict(index_id, name, entries)
-
-    def dump_dict(self, index_id: bytes, name: DictName) -> list[Pair]:
-        self._note(f"dump_dict:{name}")
-        return super().dump_dict(index_id, name)
-
-    def delete_index(self, index_id: bytes) -> None:
-        self._note("delete_index")
-        super().delete_index(index_id)
 
 
 def merge_calls(store: RecordingStore, net: Net) -> list[str]:

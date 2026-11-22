@@ -107,7 +107,8 @@ CREATE TABLE IF NOT EXISTS rsus (
     lon REAL NOT NULL,
     coverage_m REAL NOT NULL,
     region_id INTEGER NOT NULL,
-    token_hash TEXT NOT NULL UNIQUE
+    token_hash TEXT NOT NULL UNIQUE,
+    url TEXT
 );
 CREATE TABLE IF NOT EXISTS chain (
     vid BLOB NOT NULL,

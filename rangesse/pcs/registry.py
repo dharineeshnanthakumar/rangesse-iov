@@ -38,6 +38,7 @@ class RsuEntry(NamedTuple):
     lon: float
     coverage_m: float
     region_id: int
+    url: str | None = None  # where the PCS reaches it for fetch_unsent (SPEC-QUESTION 62)
 
 
 def _now_ms() -> int:
@@ -102,10 +103,19 @@ class Registry:
     # --- RSUs and regions -----------------------------------------------------------
 
     def register_rsu(
-        self, rsu_id: int, lat: float, lon: float, coverage_m: float, region_id: int
+        self,
+        rsu_id: int,
+        lat: float,
+        lon: float,
+        coverage_m: float,
+        region_id: int,
+        url: str | None = None,
     ) -> str:
         """Returns the RSU's bearer token; the PCS keeps only its hash. Raises KeyError if
-        the rsu_id is taken."""
+        the rsu_id is taken. ``url`` is the RSU's base address for fetch_unsent; an RSU
+        without one cannot be read (SPEC-QUESTION 62)."""
+        if url is not None and not url.startswith(("http://", "https://")):
+            raise ValueError("url must be an http or https address")
         _check_uint32("rsu_id", rsu_id)
         _check_uint32("region_id", region_id)
         if not (math.isfinite(lat) and -90.0 <= lat <= 90.0):
@@ -118,9 +128,9 @@ class Registry:
         try:
             with self._state.transaction() as db:
                 db.execute(
-                    "INSERT INTO rsus (rsu_id, lat, lon, coverage_m, region_id, token_hash) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (rsu_id, lat, lon, coverage_m, region_id, crypto.hash_token(token)),
+                    "INSERT INTO rsus (rsu_id, lat, lon, coverage_m, region_id, token_hash, url) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (rsu_id, lat, lon, coverage_m, region_id, crypto.hash_token(token), url),
                 )
         except sqlite3.IntegrityError as exc:
             raise KeyError(rsu_id) from exc
@@ -129,7 +139,7 @@ class Registry:
     def rsu(self, rsu_id: int) -> RsuEntry | None:
         with self._state.reader() as db:
             row = db.execute(
-                "SELECT rsu_id, lat, lon, coverage_m, region_id FROM rsus WHERE rsu_id = ?",
+                "SELECT rsu_id, lat, lon, coverage_m, region_id, url FROM rsus WHERE rsu_id = ?",
                 (rsu_id,),
             ).fetchone()
         return None if row is None else RsuEntry(*row)
@@ -137,7 +147,7 @@ class Registry:
     def rsus(self) -> list[RsuEntry]:
         with self._state.reader() as db:
             rows = db.execute(
-                "SELECT rsu_id, lat, lon, coverage_m, region_id FROM rsus ORDER BY rsu_id"
+                "SELECT rsu_id, lat, lon, coverage_m, region_id, url FROM rsus ORDER BY rsu_id"
             ).fetchall()
         return [RsuEntry(*r) for r in rows]
 
@@ -145,7 +155,8 @@ class Registry:
         """The RSU holding this bearer token (7.1 step 1), if any."""
         with self._state.reader() as db:
             row = db.execute(
-                "SELECT rsu_id, lat, lon, coverage_m, region_id FROM rsus WHERE token_hash = ?",
+                "SELECT rsu_id, lat, lon, coverage_m, region_id, url FROM rsus "
+                "WHERE token_hash = ?",
                 (crypto.hash_token(token),),
             ).fetchone()
         return None if row is None else RsuEntry(*row)

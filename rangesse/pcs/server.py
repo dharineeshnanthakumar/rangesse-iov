@@ -12,7 +12,6 @@ base64.
 """
 
 import argparse
-import json
 import os
 import sys
 import threading
@@ -42,7 +41,7 @@ from rangesse.crypto import (
 from rangesse.index import IndexMeta
 from rangesse.pcs.core import PCS, DirectIngestDisabled, MergeResult, Record, SnapshotExpired
 from rangesse.pcs.ingest import FlushRejected, Ingest
-from rangesse.pcs.query import HttpRsuFetcher, LocationQuery, QueryError
+from rangesse.pcs.query import HttpRsuFetcher, LocationQuery, QueryError, Unreachable
 from rangesse.pcs.registry import Registry
 from rangesse.pcs.scheduler import Scheduler
 from rangesse.pcs.state import ROLE_DO, ROLE_DU, AlreadyDeleted, PCSState, UnknownRecord
@@ -122,6 +121,7 @@ class RsuIn(BaseModel):
     lon: float
     coverage_m: float
     region_id: int
+    url: str | None = None  # SPEC-QUESTION 62: where the PCS reads its buffer
 
 
 def _record(body: RecordIn) -> Record:
@@ -258,6 +258,8 @@ def create_app(
             result = location.query(
                 body.lo, body.hi, body.t1, body.t2, body.lat, body.lon, body.r, body.fields
             )
+        except Unreachable as exc:  # an RSU in range has no address (SPEC-QUESTION 62)
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
         except QueryError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
@@ -355,7 +357,7 @@ def create_admin_app(
         """P2 §10 register_rsu. The RSU's bearer token is shown once and never stored."""
         try:
             token = registry.register_rsu(
-                body.rsu_id, body.lat, body.lon, body.coverage_m, body.region_id
+                body.rsu_id, body.lat, body.lon, body.coverage_m, body.region_id, body.url
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -463,9 +465,6 @@ def main(argv: list[str] | None = None) -> None:
         "--hpke-key", help="sealed HPKE private-key file (created if absent; Phase 2 ingest)"
     )
     parser.add_argument(
-        "--rsu-urls", help="JSON file {rsu_id: base URL} for fetch_unsent (SPEC-QUESTION 62)"
-    )
-    parser.add_argument(
         "--rsu-fetch-token-file", help="the token the PCS presents to RSUs for fetch_unsent"
     )
     parser.add_argument("--rsu-ca-file", help="CA bundle to verify the RSUs' TLS certificates")
@@ -504,10 +503,10 @@ def main(argv: list[str] | None = None) -> None:
     ingest = None if hpke_key is None else Ingest(pcs, state, Registry(state), hpke_key)
     location = None
     fetcher = None
-    if hpke_key is not None and args.rsu_urls and args.rsu_fetch_token_file:
-        urls = {int(k): str(v) for k, v in json.loads(Path(args.rsu_urls).read_text()).items()}
+    if hpke_key is not None and args.rsu_fetch_token_file:
+        # SPEC-QUESTION: 62  RSU addresses come from the registry
         fetcher = HttpRsuFetcher(
-            urls,
+            Registry(state),
             Path(args.rsu_fetch_token_file).read_text().strip(),
             timeout_s=cfg.fetch_timeout_s,
             verify=args.rsu_ca_file if args.rsu_ca_file else True,

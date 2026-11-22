@@ -24,7 +24,14 @@ from rangesse import envelope
 from rangesse.clients.du_client import DUClient
 from rangesse.crypto import hash_token, new_token
 from rangesse.envelope import AckError, AckStatus
-from rangesse.pcs.query import FIELDS, HttpRsuFetcher, LocationQuery, QueryError, haversine_m
+from rangesse.pcs.query import (
+    FIELDS,
+    HttpRsuFetcher,
+    LocationQuery,
+    QueryError,
+    Unreachable,
+    haversine_m,
+)
 from rangesse.pcs.server import create_app
 from rangesse.rsu.node import RsuNode
 from rangesse.rsu.server import HttpPcsLink, token_hash
@@ -48,6 +55,10 @@ class Buffers:
         self.calls: list[int] = []
         self.fail: set[int] = set()
         self.slow: dict[int, float] = {}
+        self.no_address: set[int] = set()
+
+    def reachable(self, rsu: Any) -> bool:
+        return rsu.rsu_id not in self.no_address
 
     def fetch_unsent(self, rsu_id: int) -> list[bytes]:
         self.calls.append(rsu_id)
@@ -497,25 +508,43 @@ def test_query_equals_the_oracle(ops: Sequence[Op], mode: tuple[str, str]) -> No
 # --- Over HTTP, with real RSUs -------------------------------------------------------------------
 
 
+class LateLink:
+    """A PCS link whose RSU token is set once the RSU is registered (its address is known
+    only after its server starts)."""
+
+    def __init__(self, pcs_url: str) -> None:
+        self.pcs_url = pcs_url
+        self.link: HttpPcsLink | None = None
+
+    def flush(self, rsu_id: int, flush_id: bytes, envelopes: Sequence[bytes]) -> list[bytes]:
+        assert self.link is not None
+        return self.link.flush(rsu_id, flush_id, envelopes)
+
+
 def test_location_query_over_http(tmp_path: Path) -> None:
     net = Net(tmp_path / "pcs.sqlite", n_rsus=0, n_min=1, k_min=1)
-    rsu_tokens = {i: net.registry.register_rsu(i, 12.9 + i / 100, 77.5, 300.0, i) for i in (1, 2)}
     fetch_token = new_token()
     du_token = new_token()
     net.state.add_user("analyst", "du", hash_token(du_token))
+    h = {"Authorization": f"Bearer {du_token}"}
     v = net.vehicle(1)
-    nodes: dict[int, RsuNode] = {}
-
     with serving(create_app(net.pcs, net.state, net.ingest)) as pcs_plain:
-        links = {i: HttpPcsLink(pcs_plain, rsu_tokens[i]) for i in (1, 2)}
-        for i in (1, 2):
-            state = RsuState(tmp_path / f"rsu{i}.sqlite")
-            nodes[i] = RsuNode(i, net.cfg, state, links[i], RsuTrace(None))
+        links = {i: LateLink(pcs_plain) for i in (1, 2, 3)}
+        nodes = {
+            i: RsuNode(i, net.cfg, RsuState(tmp_path / f"rsu{i}.sqlite"), links[i], RsuTrace(None))
+            for i in (1, 2, 3)
+        }
         with (
             serving(rsu_app(nodes[1], token_hash(fetch_token))) as u1,
             serving(rsu_app(nodes[2], token_hash(fetch_token))) as u2,
         ):
-            fetcher = HttpRsuFetcher({1: u1, 2: u2}, fetch_token)
+            # SPEC-QUESTION 62: register_rsu records each RSU's address
+            for i, url in ((1, u1), (2, u2), (3, None)):
+                lat = 12.9 + i / 100 if i < 3 else 13.5  # RSU 3 is far away, and has no address
+                token = net.registry.register_rsu(i, lat, 77.5, 300.0, i, url)
+                links[i].link = HttpPcsLink(pcs_plain, token)
+            assert net.registry.rsu(1).url == u1  # type: ignore[union-attr]
+            fetcher = HttpRsuFetcher(net.registry, fetch_token)
             q = LocationQuery(net.pcs, net.state, net.registry, PCS_KEY, fetcher)
             with serving(create_app(net.pcs, net.state, net.ingest, q)) as pcs_url:
                 nodes[1].submit(v.seal_copy(v.record(NOW, 3, b"flushed"), 1).wire)
@@ -533,8 +562,12 @@ def test_location_query_over_http(tmp_path: Path) -> None:
                 assert du.query_location(0, 15, lat, lon, 1.0).rows[0]["data"] == b"waiting"
                 with pytest.raises(QueryError):
                     du.query_location(0, 15, lat, lon, 5000.0)
+                # An RSU in range without an address: 501, whatever the window
+                near3 = {"lo": 0, "hi": 15, "lat": 13.5, "lon": 77.5, "r": 10.0}
+                for t2 in (None, NOW - 10**6):
+                    r = httpx.post(f"{pcs_url}/du/query", json={**near3, "t2": t2}, headers=h)
+                    assert r.status_code == 501
                 # No location: the Phase 1 query is refused without direct_ingest
-                h = {"Authorization": f"Bearer {du_token}"}
                 r = httpx.post(f"{pcs_url}/du/query", json={"lo": 0, "hi": 15}, headers=h)
                 assert r.status_code == 400
                 part = {"lo": 0, "hi": 15, "lat": lat}
@@ -542,13 +575,25 @@ def test_location_query_over_http(tmp_path: Path) -> None:
                 du.close()
             with serving(create_app(net.pcs, net.state, net.ingest)) as no_loc:
                 body = {"lo": 0, "hi": 15, "lat": lat, "lon": lon, "r": 10.0}
-                h = {"Authorization": f"Bearer {du_token}"}
                 assert httpx.post(f"{no_loc}/du/query", json=body, headers=h).status_code == 501
             q.close()
             fetcher.close()
         for link in links.values():
-            link.close()
+            if link.link is not None:
+                link.link.close()
     net.state.close()
+
+
+def test_an_rsu_without_an_address_makes_the_query_unanswerable(w: World) -> None:
+    w.buf.no_address = {2}
+    lat, lon = w.point(1)
+    r = haversine_m(lat, lon, *w.point(2)) - 299
+    with pytest.raises(Unreachable):
+        w.q.query(0, 15, None, None, lat, lon, r)
+    with pytest.raises(Unreachable):
+        w.q.query(0, 15, None, NOW - 10**6, lat, lon, r)  # not even when nothing is read
+    assert w.buf.calls == []
+    assert w.query(1) == []  # S = {1}: fine
 
 
 def test_a_flush_landing_during_the_query_is_not_lost(w: World) -> None:

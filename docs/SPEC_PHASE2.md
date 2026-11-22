@@ -1,4 +1,4 @@
-# Range-SSE Phase 2 Protocol Specification (v0.1.3)
+# Range-SSE Phase 2 Protocol Specification (v0.1.4)
 
 Nov 21, 2026 · @Saran Prithvick
 
@@ -64,7 +64,7 @@ The PCS gains one HPKE key pair; each vehicle has one Ed25519 key pair. All Phas
 
 **Vehicle registry** (PCS): vid (8 bytes) → (Ed25519 public key, status ACTIVE or REVOKED, registered\_at). Revoking sets REVOKED; every later envelope from that vid is rejected. Records already ingested are kept unless deleted.
 
-**RSU registry** (PCS): rsu\_id (uint32) → (latitude, longitude, coverage radius in metres, region\_id, hash of the RSU's bearer token). In Phase 2 every RSU has its own region, region\_id = rsu\_id, but the code must read region\_id from this table and never assume the two are equal.
+**RSU registry** (PCS): rsu\_id (uint32) → (address, latitude, longitude, coverage radius in metres, region\_id, hash of the RSU's bearer token). The PCS's own fetch token for each RSU is a secret and is kept in a separate token file, not in the registry (#62). In Phase 2 every RSU has its own region, region\_id = rsu\_id, but the code must read region\_id from this table and never assume the two are equal.
 
 ## 5. Encodings
 
@@ -208,7 +208,7 @@ The PCS maps the point and radius to a set of RSUs, searches only their regions'
    2. Delete-wins on rid, as in P1.
    3. An unsent DELETE whose handle belongs to the same vid in the directory also removes that record.
    4. Deduplicate by (vid, seq), keeping the copy that has a rid (indexed or staged) over an unsent copy.
-8. **Fetch and return:** fetch and decrypt payloads for index results (P1 §7.4 steps 6 and 7). Staged and unsent records are already plaintext. Fill rsu\_id from the directory, or for unsent records from the RSU they were read from. Project the requested fields.
+8. **Fetch and return:** fetch and decrypt payloads for index results (P1 §7.4 steps 6 and 7). Staged and unsent records are already plaintext. Fill rsu\_id from the directory, or for unsent records from the RSU they were read from; when several RSUs hold unsent copies of the same record, use the lowest rsu\_id (#63). Project the requested fields.
 
 ## 9. Deletion and recovery
 
@@ -241,7 +241,7 @@ Four new interfaces, plus admin calls. The PCS-to-cloud storage API is unchanged
 | PCS → RSU | fetch\_unsent | none | every held envelope, random order | PCS bearer token |
 | DU → PCS | query | lo, hi, t1, t2, lat, lon, r, fields | rows, incomplete\_rsus, as\_of | DU bearer token, ACL |
 
-**Admin** (loopback and token, as in P1): register\_vehicle (vid, public key), revoke\_vehicle (vid), register\_rsu (rsu\_id, lat, lon, coverage radius, region\_id; returns the RSU's token), list\_alarms, delete\_by\_vid, reset\_vehicle\_chain (vid, next\_seq: sets the vehicle's expected next seq, closes its open gaps and expectations, and logs the reset as an alarm; #46), and the Phase 1 admin calls.
+**Admin** (loopback and token, as in P1): register\_vehicle (vid, public key), revoke\_vehicle (vid), register\_rsu (rsu\_id, address, lat, lon, coverage radius, region\_id; returns the RSU's token), list\_alarms, delete\_by\_vid, reset\_vehicle\_chain (vid, next\_seq: sets the vehicle's expected next seq, closes its open gaps and expectations, and logs the reset as an alarm; #46), and the Phase 1 admin calls.
 
 **Phase 1 interfaces kept for comparison:** the Phase 1 DO insert and the location-free query stay available behind a config flag, `direct_ingest`, off by default. They give E7 and E8 a Phase 1 baseline on the same code. When the flag is on, a Phase 1 query searches every region. Direct inserts go to one reserved region with no RSU and have no seq (NULL in the directory). The Phase 1 test suite runs with direct\_ingest on and n\_min = k\_min = 1 (#48).
 
@@ -348,3 +348,5 @@ Phase 2 is done when every test below passes in both I1 modes and both routing m
 v0.1.2: dummy acks for refused envelopes, and max\_resends on the vehicle; §11 lists failed flushes and identical resubmissions (#57). Sections 5.1, 5.2, 7.2, 11 and 13.
 
 v0.1.3: force\_batch skips only timing (#58); optional cancellation keeps merged indexes qualifying (#59); envelopes below a reset point (#60); Delta timers persisted (#61). Sections 7.2, 7.3 and 7.4.
+
+v0.1.4: RSU addresses in the registry (#62); lowest rsu\_id for duplicate unsent copies (#63). Sections 4, 8 and 10.

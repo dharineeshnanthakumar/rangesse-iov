@@ -90,6 +90,18 @@ def test_rsu_input_checks(state: PCSState, args: tuple[int, float, float, float,
         Registry(state).register_rsu(*args)
 
 
+def test_rsu_address(state: PCSState) -> None:
+    """SPEC-QUESTION 62: register_rsu records where the PCS reads the RSU's buffer."""
+    reg = Registry(state)
+    reg.register_rsu(1, 1.0, 2.0, 300.0, 1, "https://rsu1.example:8101")
+    reg.register_rsu(2, 1.0, 2.0, 300.0, 2)
+    assert reg.rsu(1) == RsuEntry(1, 1.0, 2.0, 300.0, 1, "https://rsu1.example:8101")
+    assert reg.rsu(2) is not None and reg.rsu(2).url is None  # type: ignore[union-attr]
+    for bad in ("rsu1:8101", "ftp://x", ""):
+        with pytest.raises(ValueError):
+            reg.register_rsu(3, 1.0, 2.0, 300.0, 3, bad)
+
+
 def test_registries_survive_a_restart(tmp_path: Path) -> None:
     path = tmp_path / "pcs.sqlite"
     s = PCSState(path)
@@ -141,7 +153,8 @@ def test_admin_calls_over_http(tmp_path: Path) -> None:
         ghost = {"vid": _b64(b"\x00" * 8)}
         assert httpx.post(f"{url}/admin/vehicles/revoke", json=ghost, headers=h).status_code == 404
 
-        rsu = {"rsu_id": 3, "lat": 1.5, "lon": 2.5, "coverage_m": 300.0, "region_id": 3}
+        rsu = {"rsu_id": 3, "lat": 1.5, "lon": 2.5, "coverage_m": 300.0, "region_id": 3,
+               "url": "http://127.0.0.1:8103"}  # fmt: skip
         r = httpx.post(f"{url}/admin/rsus", json=rsu, headers=h)
         assert r.status_code == 200 and r.json()["rsu_id"] == 3
         token = r.json()["token"]
@@ -150,5 +163,5 @@ def test_admin_calls_over_http(tmp_path: Path) -> None:
         assert httpx.post(f"{url}/admin/rsus", json=bad_rsu, headers=h).status_code == 400
     reg = Registry(state)
     assert reg.vehicle(vid) is not None and reg.active_key(vid) is None
-    assert reg.rsu_for_token(token) == RsuEntry(3, 1.5, 2.5, 300.0, 3)
+    assert reg.rsu_for_token(token) == RsuEntry(3, 1.5, 2.5, 300.0, 3, "http://127.0.0.1:8103")
     state.close()

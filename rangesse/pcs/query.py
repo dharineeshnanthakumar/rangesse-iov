@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import base64
 import math
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -48,8 +48,17 @@ class QueryError(ValueError):
     """An invalid location query (P2 §8 step 1)."""
 
 
+class Unreachable(Exception):
+    """An RSU in S has no address in the registry, so it cannot be read (SPEC-QUESTION 62).
+    The service answers 501, as for location queries that are not configured."""
+
+
 class RsuFetcher(Protocol):
     """PCS to RSU fetch_unsent (P2 §10)."""
+
+    def reachable(self, rsu: RsuEntry) -> bool:
+        """Whether this RSU can be read at all."""
+        ...
 
     def fetch_unsent(self, rsu_id: int) -> list[bytes]:
         """Every envelope the RSU holds. Raises on any failure."""
@@ -57,23 +66,29 @@ class RsuFetcher(Protocol):
 
 
 class HttpRsuFetcher:
-    """fetch_unsent over HTTP, with the PCS's bearer token. Where each RSU listens is PCS
-    configuration, not part of the registry (SPEC-QUESTION 62)."""
+    """fetch_unsent over HTTP, with the PCS's bearer token, at the address the RSU registry
+    holds for each RSU (SPEC-QUESTION 62)."""
 
     def __init__(
         self,
-        urls: Mapping[int, str],
+        registry: Registry,
         token: str,
         timeout_s: float = 2.0,
         verify: str | bool = True,
     ) -> None:
-        self._urls = dict(urls)
+        self._registry = registry
         self._client = httpx.Client(
             headers={"Authorization": f"Bearer {token}"}, timeout=timeout_s, verify=verify
         )
 
+    def reachable(self, rsu: RsuEntry) -> bool:
+        return rsu.url is not None
+
     def fetch_unsent(self, rsu_id: int) -> list[bytes]:
-        r = self._client.post(f"{self._urls[rsu_id].rstrip('/')}/fetch_unsent")
+        entry = self._registry.rsu(rsu_id)
+        if entry is None or entry.url is None:
+            raise Unreachable(f"RSU {rsu_id} has no address")
+        r = self._client.post(f"{entry.url.rstrip('/')}/fetch_unsent")
         r.raise_for_status()
         return [base64.b64decode(e) for e in r.json()["envelopes"]]
 
@@ -208,13 +223,18 @@ class LocationQuery:
         r: float,
         fields: Sequence[str] | None = None,
     ) -> QueryResult:
-        """Raises QueryError, IntegrityError or SnapshotExpired."""
+        """Raises QueryError, Unreachable, IntegrityError or SnapshotExpired."""
         wanted = tuple(FIELDS if fields is None else fields)
         self._validate(lo, hi, lat, lon, r, wanted)
         now_ms = self._pcs.now_ms()
         s = self.select(lat, lon, r)  # step 2
         if not s:
             return QueryResult([], [], now_ms)  # and nothing is sent anywhere
+        # SPEC-QUESTION: 62  an RSU in S without an address makes the query unanswerable,
+        # whatever the window: the set of RSUs read never depends on more than S and t2
+        missing = [e.rsu_id for e in s if not self._fetcher.reachable(e)]
+        if missing:
+            raise Unreachable(f"RSUs without an address: {missing}")
         regions = sorted({e.region_id for e in s})  # from the registry, never from rsu_id
 
         # Step 3, before the snapshot (SPEC-QUESTION 42)

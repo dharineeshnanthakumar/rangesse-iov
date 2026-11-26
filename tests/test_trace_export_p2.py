@@ -171,3 +171,50 @@ def test_uploads_and_merges_stay_outside_query_segments(export: Path) -> None:
     assert in_trace > 0 and in_events == in_trace
     queried = sum(len(q["searches"]) for q in view["queries"])
     assert queried == sum(1 for r in trace if r["call"] == "search")
+
+
+@pytest.fixture(scope="module")
+def merged_export(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A run with many merges (s = 2, small batches), so some indexes are built and merged
+    away within one simulation step."""
+    out = tmp_path_factory.mktemp("p2merged")
+    cfg = Config(n_min=4, k_min=2, b_max=16, s=2, delta_s=20.0)
+    trace_export.run_phase2(out, cfg, SimSettings(rows=2, cols=2, vehicles=8, seed=4), 400.0, 30, 4)
+    return out
+
+
+def test_ground_truth_lists_each_index_rids(merged_export: Path) -> None:
+    """SPEC-QUESTION 69: every index the cloud saw, including one built and merged within a
+    single simulation step, is in the ground truth with the rids it holds; every rid a query
+    fetched belongs to one of the indexes that query searched."""
+    truth = load(merged_export / "ground_truth" / "ground_truth.json")
+    view = load(merged_export / "adversary" / "cloud" / "adversary_view.json")
+    rids_of = {i["index_id"]: set(i["rids"]) for i in truth["indexes"]}
+    uploaded = {e["index_id"] for e in view["events"] if e["call"] == "put_dict"}
+    assert uploaded and uploaded == set(rids_of)
+    transient = [i for i in truth["indexes"] if i["gone"] == i["first_seen"]]
+    assert transient  # built and merged within one step: only the commit-time capture sees it
+    for entry in truth["indexes"]:
+        assert len(entry["rids"]) == entry["n"]  # no deletes in this run: n is all INS
+    fetched = 0
+    for q in view["queries"]:
+        owned = set().union(*(rids_of[i] for i in q["index_ids"])) if q["index_ids"] else set()
+        assert set(q["fetched_rids"]) <= owned
+        fetched += len(q["fetched_rids"])
+    assert fetched > 0
+
+
+def test_phase2_export_with_a_workload(tmp_path: Path) -> None:
+    """SPEC-QUESTION 68: the workload sets every query's speed range; its name is in the ground
+    truth only."""
+    from rangesse.eval import workloads
+
+    w = workloads.fixed_width(10, 12, seed=5)
+    cfg = Config(n_min=8, k_min=3, b_max=64)
+    trace_export.run_phase2(tmp_path, cfg, SimSettings(vehicles=6, seed=2), 200.0, 0, 3, w)
+    truth = load(tmp_path / "ground_truth" / "ground_truth.json")
+    assert [(q["lo"], q["hi"]) for q in truth["queries"]] == [(q.lo, q.hi) for q in w.queries]
+    assert truth["workload"]["name"] == "fixed_width_10" and truth["run"]["workload"] == w.name
+    for path in (tmp_path / "adversary").rglob("*"):
+        if path.is_file():
+            assert "fixed_width" not in path.read_text(), path

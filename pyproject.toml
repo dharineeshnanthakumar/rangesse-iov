@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "hypothesis>=6.100", "ruff>=0.5", "mypy>=1.10"]
 report = ["matplotlib>=3.8"]  # python -m rangesse.eval.report
+attacks = ["scipy>=1.11"]  # rangesse.attacks (docs/ATTACKS.md)
 
 [tool.setuptools.packages.find]
 include = ["rangesse*"]
@@ -36,6 +37,10 @@ ignore = ["S101"]
 [tool.mypy]
 strict = true
 python_version = "3.11"
+
+[[tool.mypy.overrides]]
+module = ["scipy", "scipy.*"]  # no stubs shipped; scipy-stubs is not a dependency
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

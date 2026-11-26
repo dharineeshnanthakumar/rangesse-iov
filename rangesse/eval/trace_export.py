@@ -303,7 +303,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--records", type=int, default=2000)
     parser.add_argument("--batches", type=int, default=8)
     parser.add_argument("--queries", type=int, default=200)
-    parser.add_argument("--workload", default="uniform", help="uniform, realistic or fixed:R")
+    parser.add_argument(
+        "--workload",
+        help="uniform, realistic or fixed:R (default: uniform; with --phase2, two uniform "
+        "random values per query)",
+    )
     parser.add_argument("--deletes", type=int, default=50)
     parser.add_argument("--rekey", action="store_true", help="rekey_payloads on")
     parser.add_argument("--i1-mode", choices=("local", "remote"), default="local")
@@ -327,13 +331,20 @@ def main(argv: list[str] | None = None) -> int:
         settings = SimSettings(
             rows=args.grid, cols=args.grid, vehicles=args.vehicles, seed=args.seed
         )
-        paths = run_phase2(Path(args.out), p2cfg, settings, args.seconds, args.queries, args.seed)
+        p2_workload = (
+            None
+            if args.workload is None
+            else workload_from(args.workload, args.queries, args.seed + 1, p2cfg.m)
+        )
+        paths = run_phase2(
+            Path(args.out), p2cfg, settings, args.seconds, args.queries, args.seed, p2_workload
+        )
         for name, path in paths.items():
             print(f"{name}: {path}")
         return 0
     cfg = phase1(i1_mode=args.i1_mode, route=args.route, rekey_payloads=args.rekey)
     data = generate(args.records, seed=args.seed, skew=args.skew)
-    workload = workload_from(args.workload, args.queries, args.seed + 1, cfg.m)
+    workload = workload_from(args.workload or "uniform", args.queries, args.seed + 1, cfg.m)
     adversary, truth = run(
         Path(args.out), cfg, data, workload, args.batches, args.deletes, args.seed
     )
@@ -378,12 +389,49 @@ def rsu_adversary_view(rsu_id: int, trace: Sequence[dict[str, Any]], cfg: Config
 
 class P2Recorder(Recorder):
     """Recorder for a simulated Phase 2 run: rid intervals with each record's vid, seq,
-    forwarding rsu_id and region_id; each index's region over time; each query's point."""
+    forwarding rsu_id and region_id; each index's region, rids and lifetime; each query's
+    point.
+
+    An index can be built and merged away within one simulation step, so each index's rids
+    are captured right after the commit that creates it (SPEC-QUESTION 69). The capture wraps
+    this run's PCSState object only; the scheme's code is unchanged."""
 
     def __init__(self, sim: Any) -> None:
         super().__init__(sim.pcs, sim.state, clock=lambda: sim.clock.seconds() + _T0(sim))
         self._sim = sim
         self.indexes: dict[str, dict[str, Any]] = {}
+        state = sim.state
+        for name in ("commit_batch", "commit_merge"):
+            original = getattr(state, name)
+
+            def wrapped(*args: Any, _original: Any = original, **kwargs: Any) -> Any:
+                result = _original(*args, **kwargs)
+                self._capture_indexes()
+                return result
+
+            setattr(state, name, wrapped)
+
+    def _capture_indexes(self) -> None:
+        """Every index in the manifest not seen before, with the rids it holds now."""
+        now = self._clock()
+        for e in self._sim.state.manifest():
+            key = e.meta.index_id.hex()
+            if key in self.indexes:
+                continue
+            with self._sim.state.reader() as db:
+                rids = [
+                    bytes(r[0]).hex()
+                    for r in db.execute("SELECT rid FROM directory WHERE location = ?", (key,))
+                ]
+            self.indexes[key] = {
+                "index_id": key,
+                "region_id": e.region_id,
+                "level": e.level,
+                "n": e.meta.n,
+                "rids": sorted(rids),
+                "first_seen": now,
+                "gone": None,
+            }
 
     def sync(self) -> None:
         before = len(self.intervals)
@@ -401,19 +449,8 @@ class P2Recorder(Recorder):
                     vid=bytes(row[0]).hex(), seq=row[1], rsu_id=row[2], region_id=row[3]
                 )
         now = self._clock()
-        live = set()
-        for e in self._sim.state.manifest():
-            key = e.meta.index_id.hex()
-            live.add(key)
-            if key not in self.indexes:
-                self.indexes[key] = {
-                    "index_id": key,
-                    "region_id": e.region_id,
-                    "level": e.level,
-                    "n": e.meta.n,
-                    "first_seen": now,
-                    "gone": None,
-                }
+        self._capture_indexes()
+        live = {e.meta.index_id.hex() for e in self._sim.state.manifest()}
         for key, entry in self.indexes.items():
             if key not in live and entry["gone"] is None:
                 entry["gone"] = now
@@ -430,11 +467,18 @@ def run_phase2(
     seconds: float,
     queries: int,
     seed: int,
+    workload: Workload | None = None,
 ) -> dict[str, Path]:
     """Simulate vehicles driving through a grid (rangesse.sim), with location queries spread
     over the run, and export: OUT/adversary/cloud/ (the cloud's trace and view),
     OUT/adversary/rsu_<id>/ (each RSU's trace and view, from that trace alone), and
-    OUT/ground_truth/ground_truth.json. Nothing here merges two adversaries' files."""
+    OUT/ground_truth/ground_truth.json. Nothing here merges two adversaries' files.
+
+    Each query's speed range is the next query of ``workload`` (SPEC-QUESTION 68), or, with no
+    workload, two uniform random values. Its point, radius, time and window are random either
+    way. The workload is named in the ground truth only, never in an adversary view."""
+    if workload is not None:
+        queries = len(workload.queries)
     from rangesse.sim.simulation import Simulation  # the simulation imports the PCS stack
 
     work = out / "work"
@@ -456,7 +500,7 @@ def run_phase2(
     radii = (100.0, 300.0, 600.0, 1000.0)
     times = sorted(float(t) for t in gen.uniform(60, seconds, size=queries))
     asked: list[dict[str, Any]] = []
-    for at in times:
+    for qi, at in enumerate(times):
         while sim.clock.t < at:
             sim.step()
             rec.sync()
@@ -465,6 +509,8 @@ def run_phase2(
         lon = site.lon + float(gen.normal(0, 0.001))
         r = float(radii[int(gen.integers(len(radii)))])
         lo, hi = sorted(int(x) for x in gen.integers(0, cfg.m, size=2))
+        if workload is not None:  # drawn above all the same, so the other draws do not move
+            lo, hi = workload.queries[qi].lo, workload.queries[qi].hi
         now = sim.clock.ms()
         t2 = None if gen.random() < 0.5 else now - l_ms - int(gen.integers(1, 600_000))
         s = sim.query.select(lat, lon, r)
@@ -560,9 +606,11 @@ def run_phase2(
             for r in sim.reports
         ],
         "config": dataclasses.asdict(cfg),
+        "workload": None if workload is None else workload.meta(),
         "run": {
             "seconds": seconds,
             "queries": queries,
+            "workload": "random_pairs" if workload is None else workload.name,
             "seed": seed,
             "vehicles": settings.vehicles,
             "grid": [settings.rows, settings.cols],

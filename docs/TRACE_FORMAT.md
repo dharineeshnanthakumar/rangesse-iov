@@ -99,9 +99,13 @@ that query: pick the interval whose `valid_from` <= query `start` < `valid_to` (
 ## Phase 2 export (P2 §11)
 
 `python -m rangesse.eval.trace_export --phase2 --out OUT [--seconds 600] [--vehicles 10]
-[--grid 3] [--queries 200] [--seed N] [--i1-mode local|remote] [--route all|scoped]` simulates
-vehicles driving through a grid of RSUs (`rangesse.sim`, simulated time) with location queries
-spread over the run, and writes:
+[--grid 3] [--queries 200] [--seed N] [--i1-mode local|remote] [--route all|scoped]
+[--workload uniform|realistic|fixed:R]` simulates vehicles driving through a grid of RSUs
+(`rangesse.sim`, simulated time) with location queries spread over the run, and writes the
+files below. With `--workload`, each query's speed range comes from that workload
+(`rangesse/eval/workloads.py`); without it, from two uniform random values. Each query's
+point, radius and window are random either way. The workload is named in the ground truth
+only.
 
 | Path | What it is | Who may read it |
 | --- | --- | --- |
@@ -152,11 +156,12 @@ Format `rangesse-ground-truth/2`. **Scoring only.** It extends the Phase 1 groun
 | --- | --- |
 | `queries` | every query: `lo`, `hi`, `t1`, `t2`, the point `lat`, `lon` and radius `r_m`, `rsus_selected` (S), `regions` (R), `rsus_read` (whether the window reached the present, so every RSU in S was read), `start`, `end`, `results`, `adversary_query` (its number in the cloud view, or null) |
 | `records` | one interval per storage rid, as in Phase 1, plus `vid` (hex), `seq`, `rsu_id` (the forwarding RSU) and `region_id` for each inserted record |
-| `indexes` | every index the cloud held: `index_id`, `region_id`, `level`, `n`, `first_seen`, `gone` (simulated seconds) |
+| `indexes` | every index the cloud held: `index_id`, `region_id`, `level`, `n`, `rids` (the storage rids of the records it holds, captured at the commit that created it, so an index built and merged within one simulation step is listed too), `first_seen`, `gone` (simulated seconds) |
 | `envelopes` | every envelope a vehicle submitted, by digest: `vid`, `seq`, `type` (`RECORD` or `DELETE`), `rsu_id`. This links RSU traces to records |
 | `rsus` | each RSU's `rsu_id`, position, coverage and `region_id` |
 | `reports` | each report: `vid`, `seq`, `ts`, `speed`, position, `first_rsu` |
-| `config`, `run` | the configuration, and the simulation's length, queries, seed, fleet and grid |
+| `config`, `run` | the configuration, and the simulation's length, queries, workload name, seed, fleet and grid |
+| `workload` | the query workload's parameters and seed, or null for random ranges |
 
 The cloud learns which indexes share a region from merges, and which regions a query touches;
 `indexes[].region_id` and `queries[].regions` are the truth for scoring that.

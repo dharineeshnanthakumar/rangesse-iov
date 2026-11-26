@@ -1,4 +1,4 @@
-# Attack Evaluation Specification (v0.1.1)
+# Attack Evaluation Specification (v0.1.2)
 
 Nov 26, 2026 · @Saran Prithvick
 
@@ -53,14 +53,14 @@ This step is scored too. If it is less than perfect, report why.
 
 **Step 3: rebuild the order, with two attack variants.**
 
-1. **PQ-tree (exact).** Treat each set as "these records are consecutive" and build a PQ-tree (consecutive-ones property). Sets that contradict the tree, typically because of dummies, are dropped one at a time, and the number dropped is reported. The output is a partial order, up to reflection.
+1. **PQ-tree (exact).** Treat each set as "these records are consecutive" and build a PQ-tree (consecutive-ones property). Sets that contradict the tree, typically because of dummies, are dropped one at a time, and the number dropped is reported. The output is a partial order, up to reflection. For the PQ-tree's own figures, a P-node's children are laid out by a neutral key (the smallest rid below each), so the score reflects only what Q-nodes fix (#82).
 2. **Spectral seriation (noise-tolerant).** Build the record–record co-occurrence matrix from all sets, and order the records by the Fiedler vector of its graph Laplacian. The output is a total order, up to reflection.
 
 **Metrics, per index, then weighted by index size**
 
 - **Kendall's τ-b** between the recovered order and the true speed order. Equal speeds count as ties, not errors. Each Q-node of a PQ-tree can be reversed on its own, so a tree has no single reflection. The main figure uses the tree's frontier with the better global reflection, which is the realistic attacker. A second figure orients each Q-node by ground truth and is labelled as an oracle upper bound.
 - **Resolution** (PQ-tree only): the share of record pairs whose lowest common ancestor is a Q-node, so their relative order is fixed.
-- Both reported against the number of queries observed: 10, 30, 100, 300, 1,000, 3,000 and 10,000, scored on prefixes of one 10,000-query run per seed.
+- Both reported against the number of queries observed: 10, 30, 100, 300, 1,000, 3,000 and 10,000, scored on prefixes of one run per seed. Checkpoints count queries the cloud actually sees (some queries touch no index); the number of queries asked is recorded alongside. Under `live_only`, queries with past windows fetch only in-window matches, which aren't contiguous; the number of sets dropped is reported, and a variant labelled "no past windows" gives an upper bound (#83). The simulation makes no deletes, so deletion leakage is not evaluated.
 
 **Baseline:** a random order, with expected τ-b of 0.
 
@@ -70,7 +70,7 @@ This step is scored too. If it is less than perfect, report why.
 
 Once the order is known, public statistics about typical speeds turn ranks into estimated speeds. A2 measures how close those estimates get to the real speeds.
 
-**Method: quantile matching.** For each index, take A1's recovered order. In an index of n records, the record at rank i gets the prior distribution's quantile at (i + 0.5) / n. For a PQ-tree result, use the tree's frontier as the order.
+**Method: quantile matching.** For each index, take A1's recovered order. In an index of n records, the record at rank i gets the prior distribution's quantile at (i + 0.5) / n. Use the hybrid order: the PQ-tree's fixed constraints, with each P-node's children arranged by their spectral-seriation position. This keeps every order the tree fixes and adds the nesting signal of threshold queries. Report A2 with both the hybrid and the pure spectral order. A3 uses the hybrid order (#82).
 
 **Choosing the orientation.** A1's order is known only up to reflection. Two variants:
 
@@ -222,3 +222,5 @@ Four milestones, in the same working style as the earlier phases: each ends with
 |v0.1.1|A6a: realistic attacker uses neighbouring RSU positions and ack requests; the 600 m formula becomes the naive variant (#72)|2, 6|
 |v0.1.1|Route = all is the main setting, scoped an A1 variant (#73); PQ-tree reflection and resolution defined per Q-node, with an oracle upper bound (#74)|3, 8|
 |v0.1|First version|All|
+
+v0.1.2: neutral P-node layout for the PQ figures and a hybrid order for A2 and A3 (#82); past windows kept, with a "no past windows" variant and dropped-set counts (#83); visible vs asked query counts. Sections 3 and 4.

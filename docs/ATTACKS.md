@@ -1,4 +1,4 @@
-# Attack Evaluation Specification (v0.1.2)
+# Attack Evaluation Specification (v0.1.3)
 
 Nov 26, 2026 · @Saran Prithvick
 
@@ -72,10 +72,12 @@ Once the order is known, public statistics about typical speeds turn ranks into 
 
 **Method: quantile matching.** For each index, take A1's recovered order. In an index of n records, the record at rank i gets the prior distribution's quantile at (i + 0.5) / n. Use the hybrid order: the PQ-tree's fixed constraints, with each P-node's children arranged by their spectral-seriation position. This keeps every order the tree fixes and adds the nesting signal of threshold queries. Report A2 with both the hybrid and the pure spectral order. A3 uses the hybrid order (#82).
 
+**Main estimator: interval-averaged quantile matching (#86).** A record's rank is known only within a range: the span of its enclosing P-node block in the hybrid order, or a single position where a Q-node fixes it. Its estimate is the mean of the prior's quantiles over that range. When the order is uncertain, this shrinks towards the median; when it is pinned, it stays precise. Plain quantile matching on the hybrid order is reported as the "naive" variant; the pure spectral order uses plain quantile matching. Records that no query fetched get the prior median directly (#85). Results are scored over touched records (main) and over all records (secondary).
+
 **Choosing the orientation.** A1's order is known only up to reflection. Two variants:
 
 - **Oracle orientation:** the better of the two reflections, scored with ground truth. This is an upper bound on the attack.
-- **Attacker's heuristic:** the end of the order that queries touch more often is taken as the high-speed end, using the stated workload knowledge (threshold queries for speeding are common). Report how often this picks the right end.
+- **Attacker's rule (workload fit):** for each orientation, compute how often each prior quantile should be touched under the known workload shape, and pick the orientation whose expected touch counts best match the observed ones (Spearman correlation). The naive rule, "the more-touched end is the fast end", is reported as a variant; it fails under the realistic workload, whose 30 and 50 km/h bands touch slow records most. Report how often each rule picks the right end (#86).
 
 **Two priors**
 
@@ -122,7 +124,7 @@ k_min matters through the evidence. In a single-vehicle index, all n records are
 - Quiet and busy areas (vehicles per RSU, as in E6).
 - Workloads: realistic (threshold queries), uniform, and fixed width 10 km/h.
 - Fetch policy `all_l2` and `live_only`.
-- About 500 targets per setting: random (vehicle, area, window) triples, half of them speeding where the data allows. Speeding records occur only on highway segments, so report how balanced the targets could be. Each simulation (n_min, k_min, area type, seed) is reused for every workload and fetch policy, since those only change how the PCS is queried: 40 simulations in total.
+- About 500 targets per setting: random (vehicle, area, window) triples, half of them speeding where the data allows. A3 uses a layout with enough highway rows that about 5–10% of records are ≥ 100 km/h, chosen from the speeding rate alone and stated in the metadata; the original layout (about 0.5% speeding) runs as a variant labelled "rare speeding" (#87). Report how balanced the targets could be. Each simulation (n_min, k_min, area type, seed) is reused for every workload and fetch policy, since those only change how the PCS is queried: 40 simulations in total.
 
 **Metrics**
 
@@ -224,3 +226,5 @@ Four milestones, in the same working style as the earlier phases: each ends with
 |v0.1|First version|All|
 
 v0.1.2: neutral P-node layout for the PQ figures and a hybrid order for A2 and A3 (#82); past windows kept, with a "no past windows" variant and dropped-set counts (#83); visible vs asked query counts. Sections 3 and 4.
+
+v0.1.3: never-fetched records get the prior median (#85); interval-averaged quantile matching as A2's main estimator and a workload-fit orientation rule (#86); a highway-heavier layout for A3, with the original as a "rare speeding" variant (#87). Sections 4 and 5.

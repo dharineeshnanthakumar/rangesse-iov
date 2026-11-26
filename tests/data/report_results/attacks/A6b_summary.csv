@@ -1,0 +1,9 @@
+rsu_id,workload,fetch_policy,seeds,queries,queries_ci95,learnt,learnt_ci95,expected,expected_ci95,share,share_ci95
+1,realistic_limits,all_l2,2,60.0,0.0,21.5,2.94,21.5,2.94,0.358333,0.049
+2,realistic_limits,all_l2,2,60.0,0.0,24.0,0.0,24.0,0.0,0.4,0.0
+3,realistic_limits,all_l2,2,60.0,0.0,21.0,1.96,21.0,1.96,0.35,0.032667
+4,realistic_limits,all_l2,2,60.0,0.0,21.0,1.96,21.0,1.96,0.35,0.032667
+1,realistic_limits,live_only,2,60.0,0.0,21.5,2.94,21.5,2.94,0.358333,0.049
+2,realistic_limits,live_only,2,60.0,0.0,24.0,0.0,24.0,0.0,0.4,0.0
+3,realistic_limits,live_only,2,60.0,0.0,21.0,1.96,21.0,1.96,0.35,0.032667
+4,realistic_limits,live_only,2,60.0,0.0,21.0,1.96,21.0,1.96,0.35,0.032667

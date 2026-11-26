@@ -25,6 +25,7 @@ import shutil
 import sys
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -226,11 +227,17 @@ def write(out: Path, adversary: dict[str, Any], ground_truth: dict[str, Any]) ->
     return adversary_path, truth_path
 
 
+LIMIT_THRESHOLDS = (50, 100, 110, 120)  # urban limit, highway limit, and the original two
+
+
 def workload_from(spec: str, count: int, seed: int, m: int) -> Workload:
     if spec == "uniform":
         return workloads.uniform(count, m, seed=seed)
     if spec == "realistic":
         return workloads.realistic(count, m, seed=seed)
+    if spec == "realistic_limits":
+        # SPEC-QUESTION: 91  "speed >= limit" threshold queries for both road types
+        return workloads.realistic(count, m, thresholds=LIMIT_THRESHOLDS, seed=seed)
     if spec.startswith("fixed:"):
         return workloads.fixed_width(int(spec.split(":", 1)[1]), count, m, seed=seed)
     raise ValueError(f"unknown workload {spec!r}: uniform, realistic or fixed:R")
@@ -472,6 +479,26 @@ def _T0(sim: Any) -> float:
     return float(sim.settings.start_ms) / 1000
 
 
+@dataclass(frozen=True)
+class Stream:
+    """One query stream over a shared simulation (SPEC-QUESTION 75, 92): its own speed ranges,
+    fetch policy and windows; every stream shares the queries' points, radii and times."""
+
+    name: str
+    workload: Workload | None = None  # None: two uniform random values per query
+    fetch_policy: str | None = None  # None: the configuration's
+    past_windows: bool = True
+    route: str | None = None  # None: the configuration's (A1's scoped variant, #73)
+
+    def config(self, cfg: Config) -> Config:
+        """The configuration this stream's queries run under."""
+        return dataclasses.replace(
+            cfg,
+            fetch_policy=self.fetch_policy or cfg.fetch_policy,  # type: ignore[arg-type]
+            route=self.route or cfg.route,  # type: ignore[arg-type]
+        )
+
+
 def run_phase2(
     out: Path,
     cfg: Config,
@@ -481,6 +508,7 @@ def run_phase2(
     seed: int,
     workload: Workload | None = None,
     past_windows: bool = True,
+    streams: Sequence[Stream] | None = None,
 ) -> dict[str, Path]:
     """Simulate vehicles driving through a grid (rangesse.sim), with location queries spread
     over the run, and export: OUT/adversary/cloud/ (the cloud's trace and view),
@@ -493,30 +521,55 @@ def run_phase2(
 
     ``past_windows=False`` gives every query a window reaching the present (a workload option
     for A1's "no past windows" upper bound, SPEC-QUESTION 83); the random draws are the same,
-    so the run differs from the default only in its windows."""
-    if workload is not None:
-        queries = len(workload.queries)
+    so the run differs from the default only in its windows.
+
+    With ``streams``, one simulation serves several query streams (SPEC-QUESTION 92): each
+    stream's queries are asked at the same instants and points, with its own ranges, fetch
+    policy and windows, and each stream is exported to OUT/<stream name>/ as above. A stream's
+    views leave out every other stream's queries, as if they had not been asked."""
+    if streams is None:
+        if workload is not None:
+            queries = len(workload.queries)
+        streams = [Stream("", workload, None, past_windows)]
+    single = len(streams) == 1 and streams[0].name == ""
+    from rangesse.crypto import MasterKeys
+    from rangesse.pcs.core import PCS
+    from rangesse.pcs.query import LocationQuery
     from rangesse.sim.simulation import Simulation  # the simulation imports the PCS stack
 
+    out.mkdir(parents=True, exist_ok=True)
     work = out / "work"
-    for sub in ("adversary", "ground_truth", "work"):
-        (out / sub).mkdir(parents=True, exist_ok=True)
-    cloud_dir = out / "adversary" / "cloud"
-    cloud_dir.mkdir(parents=True, exist_ok=True)
-    trace_path = cloud_dir / "cs_trace.jsonl"
+    work.mkdir(parents=True, exist_ok=True)
+    trace_path = work / "cs_trace.jsonl"
     trace_path.unlink(missing_ok=True)
     holder: dict[str, Any] = {}
     writer = TraceWriter(
         trace_path, clock=lambda: holder["sim"].clock.seconds() + _T0(holder["sim"])
     )
-    sim = Simulation(cfg, settings, TracedStorage(MemoryStorage(), writer), work)
+    keys = MasterKeys.generate()
+    traced = TracedStorage(MemoryStorage(), writer)
+    sim = Simulation(cfg, settings, traced, work, keys=keys)
     holder["sim"] = sim
     rec = P2Recorder(sim)
+    engines: dict[tuple[str, str], Any] = {(cfg.fetch_policy, cfg.route): sim.query}
+    for s in streams:
+        scfg = s.config(cfg)
+        key = (scfg.fetch_policy, scfg.route)
+        if key not in engines:
+            pcs = PCS(
+                scfg,
+                keys,
+                sim.state,
+                traced,
+                clock_ms=sim.clock.ms,
+                monotonic=lambda: 1000.0 + sim.clock.seconds(),
+            )
+            engines[key] = LocationQuery(pcs, sim.state, sim.registry, sim.hpke, sim.fetcher)
     gen = np.random.default_rng(seed)
     l_ms = int(cfg.fresh_window * 1000)
     radii = (100.0, 300.0, 600.0, 1000.0)
     times = sorted(float(t) for t in gen.uniform(60, seconds, size=queries))
-    asked: list[dict[str, Any]] = []
+    asked: dict[str, list[dict[str, Any]]] = {s.name: [] for s in streams}
     for qi, at in enumerate(times):
         while sim.clock.t < at:
             sim.step()
@@ -525,51 +578,49 @@ def run_phase2(
         lat = site.lat + float(gen.normal(0, 0.001))
         lon = site.lon + float(gen.normal(0, 0.001))
         r = float(radii[int(gen.integers(len(radii)))])
-        lo, hi = sorted(int(x) for x in gen.integers(0, cfg.m, size=2))
-        if workload is not None:  # drawn above all the same, so the other draws do not move
-            lo, hi = workload.queries[qi].lo, workload.queries[qi].hi
+        lo0, hi0 = sorted(int(x) for x in gen.integers(0, cfg.m, size=2))
         now = sim.clock.ms()
-        t2 = None if gen.random() < 0.5 else now - l_ms - int(gen.integers(1, 600_000))
-        if not past_windows:
-            t2 = None
-        s = sim.query.select(lat, lon, r)
-        sim.clock.t += 0.001  # the query's own instant, apart from the step's other calls
-        start = rec._clock()
-        result = sim.query.query(lo, hi, None, t2, lat, lon, r)
-        end = rec._clock()
-        sim.clock.t += 0.001
-        asked.append(
-            {
-                "lo": lo,
-                "hi": hi,
-                "t1": None,
-                "t2": t2,
-                "lat": lat,
-                "lon": lon,
-                "r_m": r,
-                "rsus_selected": [e.rsu_id for e in s],
-                "regions": sorted({e.region_id for e in s}),
-                "rsus_read": t2 is None or t2 >= now - l_ms,
-                "start": start,
-                "end": end,
-                "results": len(result.rows),
-            }
-        )
+        t2_0 = None if gen.random() < 0.5 else now - l_ms - int(gen.integers(1, 600_000))
+        selected = sim.query.select(lat, lon, r)
+        for s in streams:
+            # Drawn above all the same, so the other draws do not move
+            lo, hi = (
+                (lo0, hi0)
+                if s.workload is None
+                else (
+                    s.workload.queries[qi].lo,
+                    s.workload.queries[qi].hi,
+                )
+            )
+            t2 = t2_0 if s.past_windows else None
+            sim.clock.t += 0.001  # the query's own instant, apart from every other call
+            start = rec._clock()
+            scfg = s.config(cfg)
+            result = engines[(scfg.fetch_policy, scfg.route)].query(lo, hi, None, t2, lat, lon, r)
+            end = rec._clock()
+            sim.clock.t += 0.001
+            asked[s.name].append(
+                {
+                    "lo": lo,
+                    "hi": hi,
+                    "t1": None,
+                    "t2": t2,
+                    "lat": lat,
+                    "lon": lon,
+                    "r_m": r,
+                    "rsus_selected": [e.rsu_id for e in selected],
+                    "regions": sorted({e.region_id for e in selected}),
+                    "rsus_read": t2 is None or t2 >= now - l_ms,
+                    "start": start,
+                    "end": end,
+                    "results": len(result.rows),
+                }
+            )
     sim.drain(600)
     rec.sync()
     writer.close()
-    for t in sim.traces.values():
-        t.close()
-
-    paths: dict[str, Path] = {}
-    public = {k: v for k, v in dataclasses.asdict(cfg).items() if k in PUBLIC_PARAMETERS}
-    segments = [(q["start"], q["end"]) for q in asked]
-    cloud_view, mapping = adversary_view(read_trace(trace_path), segments, public)
-    cloud_view["collusion"] = NO_COLLUSION_NOTE
-    for q, view_id in zip(asked, mapping, strict=True):
-        q["adversary_query"] = view_id
-    (cloud_dir / "adversary_view.json").write_text(json.dumps(cloud_view, indent=1) + "\n")
-    paths["cloud"] = cloud_dir
+    for tr in sim.traces.values():
+        tr.close()
 
     # Ground truth for RSU attacks: every submitted envelope's digest, opened with the PCS key
     digests: dict[str, dict[str, Any]] = {}
@@ -581,18 +632,92 @@ def run_phase2(
             "type": "RECORD" if body.type == envelope.EnvType.RECORD else "DELETE",
             "rsu_id": rsu_id,
         }
+    cloud_trace = read_trace(trace_path)
+    rsu_traces = {}
     for site in sim.layout.rsus:
-        rsu_dir = out / "adversary" / f"rsu_{site.rsu_id}"
-        rsu_dir.mkdir(parents=True, exist_ok=True)
         src = work / f"rsu{site.rsu_id}.jsonl"
-        trace = read_rsu_trace(src) if src.exists() else []
-        (rsu_dir / "rsu_trace.jsonl").write_text(
-            "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in trace)
+        rsu_traces[site.rsu_id] = read_rsu_trace(src) if src.exists() else []
+    paths: dict[str, Path] = {}
+    for s in streams:
+        base = out if single else out / s.name
+        others = [
+            (q["start"], q["end"]) for o in streams if o.name != s.name for q in asked[o.name]
+        ]
+        paths.update(
+            _export_stream(
+                base,
+                s,
+                cfg,
+                settings,
+                seconds,
+                queries,
+                seed,
+                rec,
+                sim,
+                digests,
+                cloud_trace,
+                rsu_traces,
+                asked[s.name],
+                sorted(others),
+            )
         )
-        view = rsu_adversary_view(site.rsu_id, trace, cfg)
-        (rsu_dir / "adversary_view.json").write_text(json.dumps(view, indent=1) + "\n")
-        paths[f"rsu_{site.rsu_id}"] = rsu_dir
+    sim.close()
+    shutil.rmtree(work, ignore_errors=True)
+    return paths
 
+
+def _inside(t: float, spans: Sequence[tuple[float, float]]) -> bool:
+    i = bisect.bisect_right([s for s, _ in spans], t) - 1
+    return i >= 0 and t <= spans[i][1]
+
+
+def _export_stream(
+    base: Path,
+    stream: Stream,
+    cfg: Config,
+    settings: Any,
+    seconds: float,
+    queries: int,
+    seed: int,
+    rec: P2Recorder,
+    sim: Any,
+    digests: dict[str, dict[str, Any]],
+    cloud_trace: list[dict[str, Any]],
+    rsu_traces: dict[int, list[dict[str, Any]]],
+    asked: list[dict[str, Any]],
+    others: Sequence[tuple[float, float]],
+) -> dict[str, Path]:
+    """One stream's adversary views and ground truth, without the other streams' queries."""
+    prefix = f"{stream.name}/" if stream.name else ""
+    stream_cfg = stream.config(cfg)
+    policy = stream_cfg.fetch_policy
+    cloud_dir = base / "adversary" / "cloud"
+    cloud_dir.mkdir(parents=True, exist_ok=True)
+    (base / "ground_truth").mkdir(parents=True, exist_ok=True)
+    trace = [r for r in cloud_trace if not _inside(r["time"], others)]
+    (cloud_dir / "cs_trace.jsonl").write_text(
+        "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in trace)
+    )
+    public = {k: v for k, v in dataclasses.asdict(stream_cfg).items() if k in PUBLIC_PARAMETERS}
+    segments = [(q["start"], q["end"]) for q in asked]
+    cloud_view, mapping = adversary_view(trace, segments, public)
+    cloud_view["collusion"] = NO_COLLUSION_NOTE
+    asked = [dict(q) for q in asked]
+    for q, view_id in zip(asked, mapping, strict=True):
+        q["adversary_query"] = view_id
+    (cloud_dir / "adversary_view.json").write_text(json.dumps(cloud_view, indent=1) + "\n")
+    paths: dict[str, Path] = {f"{prefix}cloud": cloud_dir}
+    for site in sim.layout.rsus:
+        rsu_dir = base / "adversary" / f"rsu_{site.rsu_id}"
+        rsu_dir.mkdir(parents=True, exist_ok=True)
+        rtrace = [r for r in rsu_traces[site.rsu_id] if not _inside(r["time"], others)]
+        (rsu_dir / "rsu_trace.jsonl").write_text(
+            "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rtrace)
+        )
+        view = rsu_adversary_view(site.rsu_id, rtrace, stream_cfg)
+        (rsu_dir / "adversary_view.json").write_text(json.dumps(view, indent=1) + "\n")
+        paths[f"{prefix}rsu_{site.rsu_id}"] = rsu_dir
+    workload = stream.workload
     truth = {
         "format": GROUND_TRUTH_FORMAT_P2,
         "warning": "Scoring only. Never give this file to an attack or merge it with any "
@@ -618,29 +743,33 @@ def run_phase2(
                 "seq": r.seq,
                 "ts": r.ts,
                 "speed": r.speed,
+                "road": r.road,
                 "lat": r.lat,
                 "lon": r.lon,
                 "first_rsu": r.rsu_id,
             }
             for r in sim.reports
         ],
-        "config": dataclasses.asdict(cfg),
+        "config": dataclasses.asdict(stream_cfg),
         "workload": None if workload is None else workload.meta(),
         "run": {
             "seconds": seconds,
             "queries": queries,
+            "stream": stream.name,
             "workload": "random_pairs" if workload is None else workload.name,
-            "past_windows": past_windows,
+            "fetch_policy": policy,
+            "route": stream_cfg.route,
+            "past_windows": stream.past_windows,
             "seed": seed,
             "vehicles": settings.vehicles,
             "grid": [settings.rows, settings.cols],
+            "highway_rows": list(settings.highway_rows),
+            "delta_s": cfg.delta_s,
         },
     }
-    truth_path = out / "ground_truth" / "ground_truth.json"
+    truth_path = base / "ground_truth" / "ground_truth.json"
     truth_path.write_text(json.dumps(truth, indent=1, default=str) + "\n")
-    paths["ground_truth"] = truth_path
-    sim.close()
-    shutil.rmtree(work, ignore_errors=True)
+    paths[f"{prefix}ground_truth"] = truth_path
     return paths
 
 

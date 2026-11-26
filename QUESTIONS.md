@@ -522,7 +522,7 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     1% of records are >= 100 km/h. *Resolution:* use a layout with enough highway rows that about 5 to 10%
     of records are >= 100 km/h, stated in the metadata, picked from the speeding rate alone (never from
     attack results); keep the current layout as a variant labelled "rare speeding". See #88.
-88. **[Open]** **No layout reaches 5 to 10% speeding records (#87).** Measured on the 3 x 3 grid, 30 vehicles,
+88. **[Resolved]** **No layout reaches 5 to 10% speeding records (#87).** Measured on the 3 x 3 grid, 30 vehicles,
     1800 s, calibration seed 7001: one highway row 0.7%, two rows 1.4%, three (every row) 1.6% of records
     >= 100 km/h. Reports are made every 5 s, so speeds are weighted by time: a jammed segment
     (`segment_speed` puts a highway segment in congestion with probability 0.20 / 0.55 = 36%, at about
@@ -531,8 +531,17 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     Reaching 5 to 10% needs a change to the data, not the layout, for example a lower congestion weight on
     highways or a speed generator parameter. *Reading for now:* nothing changed; A3 waits for a decision.
     (`rangesse/datagen/speeds.py` `segment_speed`, `rangesse/sim/vehicles.py`)
+    *Resolution:* the generator is unchanged. Speeding means exceeding the posted limit of the vehicle's road
+    (50 km/h urban, 100 km/h highway); the realistic workload used by the attacks includes "speed >= limit"
+    threshold queries for both road types, recorded in the metadata. A3 targets are sampled stratified,
+    aiming at 50/50 with at least 200 positives per setting (longer runs or more vehicles), and the natural
+    speeding rate is reported. The "rare speeding" variant keeps >= 100 km/h. A new A3 area type "sparse"
+    (at most 2 vehicles present per region, Delta = 10 s); the distribution of distinct vehicles per index
+    is reported for every (n_min, k_min) and area type before attacking. "Certain negatives" are renamed
+    "confident negatives", with their error rate, and are also run without past windows. A6c runs are
+    sized for about 500 links per setting.
 
-89. **[Open]** **A3's mechanics, which A §5 leaves open (#70, #71).** *Readings for now:*
+89. **[Resolved]** **A3's mechanics, which A §5 leaves open (#70, #71).** *Readings for now:*
     - **High end.** Each of V's indexes uses A1's hybrid order at the last query the cloud saw, oriented by
       A2's workload-fit rule; a fetch set is anchored at the high end when it holds that order's top
       record.
@@ -556,7 +565,9 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     - Under live_only with past windows, some certain negatives are wrong (30 of 305): a speeding query
       whose window misses V's fast records fetches nothing from V's index. Accuracy came out below the
       baseline. (`rangesse/attacks/vehicle.py`, `rangesse/attacks/sampler.py`)
-90. **[Open]** **A6's estimator details (A §6, #72).** *Readings for now:*
+
+    *Resolution:* accepted as read; "certain negatives" renamed "confident negatives" (#88).
+90. **[Resolved]** **A6's estimator details (A §6, #72).** *Readings for now:*
     - **Zone length.** On each road out of the RSU, the serving zone ends halfway to the nearest
       neighbouring RSU along that road, capped at the coverage radius. A visit's length is the mean over
       pairs of roads (about 500 m on this grid).
@@ -573,3 +584,31 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
       first submission against the ending session's last), then by gap. Accuracy counts only sessions
       whose vehicle truly started a session at the second RSU within the window. (`rangesse/attacks/rsu.py`,
       `rangesse/attacks/score.py`)
+    *Resolution:* accepted as read.
+91. **[Open]** **Per-road speeding in A3 (#88).** *Readings for now:*
+    - **Definition.** Speeding means a record's speed is over the posted limit of its road: speed > 50 on
+      an urban segment, speed > 100 on a highway one. The workload's threshold queries are "speed >= x".
+    - **Road type.** Ground truth gets each report's road type: the simulation's `Report` gains a `road`
+      field (harness code, not the scheme).
+    - **Workload.** The attacks' realistic workload, `realistic_limits`, has thresholds 50, 100, 110 and
+      120 (the original 100, 110 and 120 plus the urban limit), with the same speed-limit bands.
+    - **A3Prior.** `speeding_kmh` becomes the limit of the road V was first seen on in W. The new
+      `road_speeding_rate` is the public share of records over that road type's limit, from an independent
+      simulation, used by the baseline. The new `workload_thresholds` holds the workload's thresholds.
+    - **c.** The threshold queries give nested anchored sets, so the distinct anchored set sizes, largest
+      first, are matched to the thresholds, lowest first, and c is the size matched to V's limit (the last
+      size when there are fewer sizes than thresholds; the largest when the workload has none).
+    - **A2.** A2's speeding metric keeps A §4's ">= 100 km/h", since an A2 estimate has no road type.
+92. **[Open]** **Reusing one simulation across workloads and fetch policies (#75).** *Reading for now:* the
+    Phase 2 export runs several query streams over one simulation. Every stream asks its queries at the same
+    instants and points, with its own ranges, fetch policy (a second PCS object over the same state and
+    store) and windows. Each stream is exported on its own, and its cloud and RSU views leave out every
+    other stream's query segments, so each view is what the cloud and RSUs would see had only that stream
+    been asked. (`rangesse/eval/trace_export.py` `Stream`, `run_phase2`)
+93. **[Open]** **What "sparse" means in practice (#88).** With 2 vehicles in the whole simulation, k_min >= 3 can
+    never be met: no index is ever built, nothing reaches the cloud, and A3 falls back to its baseline (the
+    rule protects by withholding the data for ever). A sparse area must see different vehicles over time
+    while few are present at once. The simulation cannot cap occupancy per region. *Proposal:* a 6 x 6 grid
+    with 6 vehicles and Delta = 10 s. Measured over one hour: more than 2 vehicles present in 0.5% of
+    occupied region-seconds (never more than 3), and at (16, 3) indexes are built (median 3 vehicles per
+    index). The runs report this occupancy so the deviation from "at most 2" is visible.

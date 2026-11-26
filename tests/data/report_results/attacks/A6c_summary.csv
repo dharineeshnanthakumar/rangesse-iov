@@ -1,0 +1,3 @@
+vehicles,seeds,vehicles_per_rsu,vehicles_per_rsu_ci95,pairs,pairs_ci95,links,links_ci95,accuracy,accuracy_ci95,random_baseline,random_baseline_ci95,advantage,advantage_ci95
+4,2,1.0,0.0,8.0,0.0,11.5,0.98,1.0,0.0,0.892045,0.033409,0.107955,0.033409
+8,2,2.0,0.0,8.0,0.0,18.0,3.92,1.0,0.0,0.867708,0.046958,0.132292,0.046958

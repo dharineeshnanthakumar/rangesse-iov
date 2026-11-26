@@ -20,7 +20,16 @@ from rangesse.attacks.prior import A2Prior, A3Prior
 from rangesse.attacks.score import Truth
 
 WINDOW_S = 300.0  # A §5: W is 5 minutes containing V's visit
-SPEEDING_KMH = 100
+SPEEDING_KMH = 100  # the "rare speeding" variant's definition (#87)
+LIMITS = {"urban": 50, "highway": 100}  # posted limits (SPEC-QUESTION 88)
+
+
+def is_speeding(speed: int, road: str, definition: str) -> bool:
+    """Main definition ("limit"): over the posted limit of the record's road. "rare": the
+    original >= 100 km/h."""
+    if definition == "rare":
+        return speed >= SPEEDING_KMH
+    return speed > LIMITS[road]
 
 
 @dataclass(frozen=True)
@@ -78,18 +87,32 @@ def sample_targets(
     n_min: int,
     k_min: int,
     at_s: float,
+    road_rates: dict[str, float],
+    thresholds: tuple[int, ...],
     worst_case: bool = True,
+    definition: str = "limit",
 ) -> tuple[list[Target], dict[str, float]]:
-    """About ``count`` targets, half speeding where the data allows. ``at_s`` is when the
-    attacker decides (the last query the cloud saw): the indexes given are those holding the
-    area's records for W at that time. Returns the targets and how balanced they could be."""
+    """About ``count`` targets, half speeding where the data allows (stratified). ``at_s`` is
+    when the attacker decides (the last query the cloud saw): the indexes given are those
+    holding the area's records for W at that time. ``road_rates``: the public share of
+    records over the limit per road type (and under "rare", for >= 100 km/h). Returns the
+    targets and how balanced they could be, with the natural speeding rate."""
     gen = np.random.default_rng(seed)
+    road_of = {(r["vid"], r["seq"]): r.get("road", "urban") for r in truth.raw.get("reports", [])}
     records = [r for r in truth.raw["records"] if r.get("cause") == "insert" and r.get("vid")]
-    by_vid_region: dict[tuple[str, int], list[tuple[float, int, str]]] = {}
+    by_vid_region: dict[tuple[str, int], list[tuple[float, int, str, str]]] = {}
     for r in records:
         by_vid_region.setdefault((r["vid"], r["region_id"]), []).append(
-            (r["ts"] / 1000.0, int(r["speed"]), r["rid"])
+            (
+                r["ts"] / 1000.0,
+                int(r["speed"]),
+                r["rid"],
+                road_of.get((r["vid"], r["seq"]), "urban"),
+            )
         )
+    natural = sum(
+        1 for xs in by_vid_region.values() for x in xs if is_speeding(x[1], x[3], definition)
+    ) / max(1, sum(len(xs) for xs in by_vid_region.values()))
     alive = [
         (i["index_id"], i["region_id"], frozenset(i["rids"]))
         for i in truth.raw.get("indexes", [])
@@ -98,7 +121,7 @@ def sample_targets(
     region_times: dict[int, list[float]] = {}
     region_rids: dict[int, list[str]] = {}
     for (_vid, region), xs in sorted(by_vid_region.items()):
-        for t, _speed, rid in xs:
+        for t, _speed, rid, _road in xs:
             region_times.setdefault(region, []).append(t)
             region_rids.setdefault(region, []).append(rid)
     for region in region_times:
@@ -118,7 +141,10 @@ def sample_targets(
             continue
         times = [x[0] for x in mine]
         presence = max(times) - min(times) + report_interval_s
-        speeding = any(x[1] >= SPEEDING_KMH for x in mine)
+        speeding = any(is_speeding(x[1], x[3], definition) for x in mine)
+        road = min(mine)[3]  # the road V was first seen on in W
+        limit = SPEEDING_KMH if definition == "rare" else LIMITS[road]
+        rate = road_rates["rare" if definition == "rare" else road]
         times_r = region_times[v.region]
         a, b = bisect.bisect_left(times_r, w0), bisect.bisect_right(times_r, w1)
         area_rids = set(region_rids[v.region][a:b])
@@ -135,11 +161,13 @@ def sample_targets(
             report_interval_s=report_interval_s,
             n_min=n_min,
             k_min=k_min,
-            speeding_kmh=SPEEDING_KMH,
+            speeding_kmh=limit,
+            road_speeding_rate=rate,
             index_ids=index_ids if worst_case else None,
             speed_quantiles=speed_prior.speed_quantiles,
             workload_shape=speed_prior.workload_shape,
             workload_touch_profile=speed_prior.workload_touch_profile,
+            workload_thresholds=thresholds,
         )
         candidates.append((prior, speeding, v.vid, v.region))
     pos = [c for c in candidates if c[1]]
@@ -159,6 +187,8 @@ def sample_targets(
         "candidates_speeding": float(len(pos)),
         "targets": float(len(targets)),
         "targets_speeding_share": (take_pos / len(targets)) if targets else float("nan"),
+        "natural_record_speeding_rate": natural,
+        "natural_target_speeding_rate": len(pos) / len(candidates) if candidates else float("nan"),
     }
     return targets, balance
 

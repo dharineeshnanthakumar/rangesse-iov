@@ -9,6 +9,8 @@ different road-type mix and a skew. Its parameters are stated here and not tuned
 from __future__ import annotations
 
 import dataclasses
+import shutil
+import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -51,24 +53,48 @@ def touch_profile(workload: str, seed: int, m: int = 256) -> tuple[float, ...]:
     return tuple(float(c) for c in counts / len(w.queries))
 
 
-def simulated_speeds(settings: Any, seconds: float, seed: int, work: Path) -> list[int]:
-    """Report speeds from a simulation with these settings and this seed (a fresh run, not
-    the attacked one)."""
+def simulated_reports(
+    settings: Any, seconds: float, seed: int, work: Path
+) -> list[tuple[int, str]]:
+    """(speed, road type) of every report of a simulation with these settings and this seed
+    (a fresh run, not the attacked one)."""
     from rangesse.config import Config
     from rangesse.sim.simulation import Simulation
 
-    work.mkdir(parents=True, exist_ok=True)
-    sim = Simulation(Config(), dataclasses.replace(settings, seed=seed), folder=work)
+    folder = work / f"sim-{uuid.uuid4().hex[:8]}"  # a fresh one each time
+    folder.mkdir(parents=True)
+    sim = Simulation(Config(), dataclasses.replace(settings, seed=seed), folder=folder)
     sim.run(seconds)
-    speeds = [int(min(r.speed, 255)) for r in sim.reports]
+    out = [(int(min(r.speed, 255)), r.road) for r in sim.reports]
     sim.close()
-    return speeds
+    shutil.rmtree(folder, ignore_errors=True)
+    return out
+
+
+def simulated_speeds(settings: Any, seconds: float, seed: int, work: Path) -> list[int]:
+    return [s for s, _ in simulated_reports(settings, seconds, seed, work)]
+
+
+def road_speeding_rates(reports: Sequence[tuple[int, str]]) -> dict[str, float]:
+    """Public statistics for A3's baseline (SPEC-QUESTION 88, 91): the share of records over the
+    posted limit per road type (50 km/h urban, 100 km/h highway), and of records >= 100 km/h
+    over all roads ("rare", the original definition)."""
+    out: dict[str, float] = {}
+    for road, limit in (("urban", 50), ("highway", 100)):
+        speeds = [s for s, r in reports if r == road]
+        out[road] = sum(1 for s in speeds if s > limit) / len(speeds) if speeds else 0.0
+    out["rare"] = sum(1 for s, _ in reports if s >= 100) / len(reports) if reports else 0.0
+    return out
 
 
 def matched_prior(
     settings: Any, seconds: float, seed: int, work: Path, workload: str = "uniform"
 ) -> A2Prior:
-    speeds = simulated_speeds(settings, seconds, seed, work)
+    return matched_prior_from(simulated_speeds(settings, seconds, seed, work), seed, workload)
+
+
+def matched_prior_from(speeds: Sequence[int], seed: int, workload: str) -> A2Prior:
+    """The matched prior from report speeds of an independent simulation (seed ``seed``)."""
     return A2Prior(
         speed_quantiles=quantile_table(speeds),
         prior_source=f"matched: {len(speeds)} report speeds of an independent simulation "

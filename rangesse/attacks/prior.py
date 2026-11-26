@@ -59,11 +59,13 @@ class A3Prior(Prior):
     report_interval_s: float  # public: how often a vehicle reports
     n_min: int  # public scheme parameters
     k_min: int
-    speeding_kmh: int  # the threshold the question is about
+    speeding_kmh: int  # the posted limit of the road V was seen on (SPEC-QUESTION 91)
+    road_speeding_rate: float  # public: the share of records over that road type's limit
     index_ids: tuple[str, ...] | None  # worst case only: the indexes holding the area's records
     speed_quantiles: tuple[float, ...]
     workload_shape: str
     workload_touch_profile: tuple[float, ...]
+    workload_thresholds: tuple[int, ...]  # the workload's "speed >= x" queries, ascending
 
 
 @dataclass(frozen=True)

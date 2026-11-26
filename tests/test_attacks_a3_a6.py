@@ -54,8 +54,9 @@ def test_hypergeometric() -> None:
 def a3_prior(index_ids: tuple[str, ...] | None, presence_s: float) -> A3Prior:
     return A3Prior(
         area="area 1", window_start_s=0.0, window_end_s=300.0, presence_s=presence_s,
-        report_interval_s=5.0, n_min=1, k_min=1, speeding_kmh=100, index_ids=index_ids,
-        speed_quantiles=TABLE, workload_shape="test", workload_touch_profile=FLAT,
+        report_interval_s=5.0, n_min=1, k_min=1, speeding_kmh=100, road_speeding_rate=0.0,
+        index_ids=index_ids, speed_quantiles=TABLE, workload_shape="test",
+        workload_touch_profile=FLAT, workload_thresholds=(),
     )  # fmt: skip
 
 
@@ -93,18 +94,18 @@ def test_single_vehicle_index_gives_confident_inferences() -> None:
     whose set reaches the high end: P = 1, confident and correct."""
     view, a1 = single_vehicle_world([("r8", "r9")], [("X",)])
     [d] = run_a3(view, a1, [a3_prior(("X",), presence_s=50.0)])  # m = 10 = n
-    assert d.probability == 1.0 and d.guess and not d.certain_negative
+    assert d.probability == 1.0 and d.guess and not d.confident_negative
     assert d.c == 2 and d.n == 10 and d.m == 10
     assert d.baseline_probability == 0.0  # the prior has no speeding at all
     rows = score.score_a3([d], [True], ["quiet"])
     assert rows[0]["confident_correct_speeding"] == 1.0 and rows[0]["advantage"] == 1.0
 
 
-def test_empty_response_to_a_speeding_query_is_a_certain_negative() -> None:
+def test_empty_response_to_a_speeding_query_is_a_confident_negative() -> None:
     """A query anchored at Y's high end also searched X and fetched nothing from it."""
     view, a1 = single_vehicle_world([("y8", "y9"), ("r8", "r9")], [("Y", "X"), ("X",)])
     [d] = run_a3(view, a1, [a3_prior(("X",), presence_s=50.0)])
-    assert d.certain_negative and d.probability == 0.0 and not d.guess
+    assert d.confident_negative and d.probability == 0.0 and not d.guess
 
 
 def test_no_known_index_falls_back_to_the_baseline() -> None:
@@ -129,7 +130,7 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, SimSettings]:
     out = tmp_path_factory.mktemp("a3a6")
     settings = SimSettings(rows=2, cols=2, vehicles=8, seed=6)
     cfg = Config(n_min=4, k_min=2, b_max=32, fetch_policy="live_only")
-    w = trace_export.workload_from("realistic", 120, 3, 256)
+    w = trace_export.workload_from("realistic_limits", 120, 3, 256)
     trace_export.run_phase2(out, cfg, settings, 600.0, 0, 6, w)
     return out, settings
 
@@ -139,7 +140,8 @@ def test_sampler_emits_only_the_prior(run: tuple[Path, SimSettings]) -> None:
     truth = score.load_ground_truth(out / "ground_truth")
     prior = publicdata.mismatched_prior(1, "realistic")
     at = load_cloud_view(out / "adversary" / "cloud").queries[-1].time
-    targets, balance = sampler.sample_targets(truth, 40, 3, prior, 5.0, 4, 2, at)
+    rates = {"urban": 0.1, "highway": 0.2, "rare": 0.05}
+    targets, balance = sampler.sample_targets(truth, 40, 3, prior, 5.0, 4, 2, at, rates, (50, 100))
     assert targets and balance["targets"] == len(targets)
     inputs = sampler.attack_inputs(targets)
     assert all(type(p) is A3Prior for p in inputs)
@@ -158,7 +160,14 @@ def test_sampler_emits_only_the_prior(run: tuple[Path, SimSettings]) -> None:
             if r.get("vid") == t.vid and r["region_id"] == t.region
             and p.window_start_s <= r["ts"] / 1000 <= p.window_end_s
         ]  # fmt: skip
-        assert mine and t.speeding == any(r["speed"] >= 100 for r in mine)
+        road = {(r["vid"], r["seq"]): r["road"] for r in truth.raw["reports"]}
+        over = [r["speed"] > sampler.LIMITS[road[(r["vid"], r["seq"])]] for r in mine]
+        assert mine and t.speeding == any(over)  # over the posted limit of its road (#88)
+        first_road = road[
+            (min(mine, key=lambda r: r["ts"])["vid"], min(mine, key=lambda r: r["ts"])["seq"])
+        ]
+        assert p.speeding_kmh == sampler.LIMITS[first_road]
+        assert p.road_speeding_rate == rates[first_road] and p.workload_thresholds == (50, 100)
         times = [r["ts"] / 1000 for r in mine]
         assert p.presence_s == pytest.approx(max(times) - min(times) + p.report_interval_s)
         # The indexes given hold some of the area's records for W, and only that region's
@@ -171,7 +180,9 @@ def test_sampler_emits_only_the_prior(run: tuple[Path, SimSettings]) -> None:
         for i in p.index_ids or ():
             assert by_id[i]["region_id"] == t.region and area & set(by_id[i]["rids"])
     # Without the worst-case knowledge, no index ids
-    plain, _ = sampler.sample_targets(truth, 10, 3, prior, 5.0, 4, 2, at, worst_case=False)
+    plain, _ = sampler.sample_targets(
+        truth, 10, 3, prior, 5.0, 4, 2, at, rates, (), worst_case=False
+    )
     assert all(t.prior.index_ids is None for t in plain)
 
 
@@ -181,7 +192,10 @@ def test_a3_and_a6_end_to_end(run: tuple[Path, SimSettings]) -> None:
     view = load_cloud_view(out / "adversary" / "cloud")
     prior = publicdata.mismatched_prior(1, "realistic")
     a1 = run_a1(view, A1Prior(), checkpoints=(len(view.queries),))
-    targets, _ = sampler.sample_targets(truth, 30, 3, prior, 5.0, 4, 2, view.queries[-1].time)
+    rates = {"urban": 0.1, "highway": 0.2, "rare": 0.05}
+    targets, _ = sampler.sample_targets(
+        truth, 30, 3, prior, 5.0, 4, 2, view.queries[-1].time, rates, (50, 100)
+    )
     decisions = run_a3(view, a1, sampler.attack_inputs(targets))
     assert len(decisions) == len(targets) and all(0 <= d.probability <= 1 for d in decisions)
     rows = score.score_a3(decisions, [t.speeding for t in targets], [t.area_class for t in targets])
@@ -264,7 +278,7 @@ SPEEDY = tuple(float(v) for v in range(0, 200))  # half the prior is >= 100 km/h
 
 def test_baseline_probability_uses_the_prior_rate() -> None:
     view, a1 = single_vehicle_world([("r8", "r9")], [("X",)])
-    prior = dataclasses.replace(a3_prior(("X",), presence_s=10.0), speed_quantiles=SPEEDY)
+    prior = dataclasses.replace(a3_prior(("X",), presence_s=10.0), road_speeding_rate=0.5)
     [d] = run_a3(view, a1, [prior])
     assert d.m == 2 and d.baseline_probability == pytest.approx(1 - 0.5**2)
 

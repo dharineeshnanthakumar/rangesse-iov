@@ -83,7 +83,11 @@ class Rows(HTMLParser):
 
 
 def csv_files() -> list[Path]:
-    return sorted(FIXTURE.glob("*.csv")) + sorted((FIXTURE / "probe_latency").glob("*.csv"))
+    return (
+        sorted(FIXTURE.glob("*.csv"))
+        + sorted((FIXTURE / "probe_latency").glob("*.csv"))
+        + sorted((FIXTURE / "attacks").glob("*_summary.csv"))
+    )
 
 
 def test_every_csv_row_and_value_is_in_the_page(page: str) -> None:
@@ -201,3 +205,13 @@ def test_headlines_come_from_the_csvs(page: str) -> None:
     biggest = max(rows, key=lambda r: int(r["n"]))
     assert f"{biggest['i2_bytes_per_tuple']} B (local I1)" in head
     assert head.count("<tr>") >= 9
+
+
+def test_attack_sections_and_charts(page: str) -> None:
+    """The attack results, when present, get their sections and the §8 charts."""
+    for name in ("A1", "A2", "A3", "A3_vehicles_per_index", "A6a", "A6b", "A6c"):
+        assert f'id="attack_{name}"' in page
+    for caption in ("A1: Kendall", "A2: mean absolute error", "A3: attacker advantage",
+                    "A3: confident correct inferences", "A6a: mean absolute error"):  # fmt: skip
+        assert caption in page
+    assert "COLLUSION EXPERIMENT" in page

@@ -401,7 +401,7 @@ def score_a3(
         base_conf = sum(
             1 for x, t in zip(d, y, strict=True) if x.baseline_probability >= 0.95 and t
         ) / len(d)
-        certain = [(x, t) for x, t in zip(d, y, strict=True) if x.certain_negative]
+        confident = [(x, t) for x, t in zip(d, y, strict=True) if x.confident_negative]
         rows.append(
             {
                 "area_class": cls,
@@ -415,8 +415,10 @@ def score_a3(
                 "confident_correct_speeding": confident_speeding,
                 "baseline_confident_correct_speeding": base_conf,
                 "confident_correct_any": confident_any,
-                "certain_negatives": len(certain),
-                "certain_negatives_right": sum(1 for _, t in certain if not t),
+                "confident_negatives": len(confident),
+                "confident_negative_error_rate": (
+                    sum(1 for _, t in confident if t) / len(confident) if confident else math.nan
+                ),
                 "mean_m": sum(x.m for x in d) / len(d),
                 "mean_n": sum(x.n for x in d) / len(d),
             }
@@ -531,4 +533,28 @@ def score_a6c(result: A6cResult, a: RsuView, b: RsuView, truth: Truth) -> dict[s
         "links_scored": total,
         "accuracy": right / total if total else math.nan,
         "random_baseline": random_hits / total if total else math.nan,
+    }
+
+
+def vehicles_per_index(truth: Truth) -> list[int]:
+    """Distinct vehicles in each index the cloud held (from ground truth)."""
+    vid_of = {r["rid"]: r.get("vid") for r in truth.raw.get("records", []) if r.get("vid")}
+    return [
+        len({vid_of[rid] for rid in i.get("rids", ()) if rid in vid_of})
+        for i in truth.raw.get("indexes", [])
+    ]
+
+
+def vehicles_per_index_summary(counts: Sequence[int]) -> dict[str, Any]:
+    if not counts:
+        return {"indexes": 0}
+    arr = np.array(counts)
+    return {
+        "indexes": len(counts),
+        "min": int(arr.min()),
+        "median": float(np.median(arr)),
+        "p90": float(np.percentile(arr, 90)),
+        "max": int(arr.max()),
+        "single_vehicle_share": float(np.mean(arr == 1)),
+        "at_most_2_share": float(np.mean(arr <= 2)),
     }

@@ -84,8 +84,8 @@ ALLOWED = {
     "A2": {"speed_quantiles", "prior_source", "workload_shape", "workload_touch_profile"},
     "A3": {
         "area", "window_start_s", "window_end_s", "presence_s", "report_interval_s", "n_min",
-        "k_min", "speeding_kmh", "index_ids", "speed_quantiles", "workload_shape",
-        "workload_touch_profile",
+        "k_min", "speeding_kmh", "road_speeding_rate", "index_ids", "speed_quantiles",
+        "workload_shape", "workload_touch_profile", "workload_thresholds",
     },
     "A6": {"rsu_id", "lat", "lon", "coverage_m", "roads", "neighbours"},
 }  # fmt: skip

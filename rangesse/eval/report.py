@@ -180,7 +180,47 @@ DESCRIPTIONS: dict[str, str] = {
     ),
 }
 
+DESCRIPTIONS.update(
+    {
+        "attack_A1": (
+            "How much of each index's speed order the cloud rebuilds from the record sets its "
+            "queries fetch, with a PQ-tree and with spectral seriation, against the number of "
+            "queries it saw (docs/ATTACKS.md §3). Kendall's tau-b over touched records; the "
+            "baseline, a random order, scores 0. Rows are means over seeds of the per-seed "
+            "summary; per-seed rows are in results/attacks/A1.csv."
+        ),
+        "attack_A2": (
+            "How close the cloud's speed estimates get, from A1's orders and a public speed "
+            "prior, against guessing the prior median (docs/ATTACKS.md §4), per estimator, "
+            "prior, orientation rule and scope."
+        ),
+        "attack_A3": (
+            "Whether the cloud can tell that a vehicle known to have been in an area was "
+            "speeding, across (n_min, k_min) and area types, against guessing from the public "
+            "speeding rate (docs/ATTACKS.md §5)."
+        ),
+        "attack_A3_vehicles_per_index": (
+            "Distinct vehicles per index for every (n_min, k_min) and area type, and how many "
+            "vehicles were present in a region at once (sparse areas), before attacking."
+        ),
+        "attack_A6a": (
+            "What an RSU learns from timing alone: each visit's speed from how long the vehicle "
+            "stays in its serving zone, against guessing the prior median (docs/ATTACKS.md §6)."
+        ),
+        "attack_A6b": "The share of all queries whose timing each RSU learns from fetch_unsent.",
+        "attack_A6c": (
+            "COLLUSION EXPERIMENT: two neighbouring RSUs pool their views and link sessions "
+            "across a handover, against picking at random among candidate sessions."
+        ),
+    }
+)
+
+
 GROUP_BY: dict[str, list[str]] = {
+    "attack_A1": ["workload"],
+    "attack_A2": ["workload", "prior"],
+    "attack_A3": ["area_type", "workload"],
+    "attack_A6b": ["workload"],
     "E2_build": ["part"],
     "E3_query": ["sweep"],
     "E4_fetch": ["skew"],
@@ -1333,7 +1373,163 @@ def e8_envelope(exp: Exp) -> tuple[Figure, str]:
     )
 
 
+def _ci(row: dict[str, str], col: str) -> float:
+    v = num(row.get(f"{col}_ci95"))
+    return 0.0 if v is None else v
+
+
+def _ci_series(ax: Axes, x: Sequence[float], rows: Sequence[dict[str, str]], col: str, i: int,
+               label: str, filled: bool = True) -> tuple[float, float, str]:  # fmt: skip
+    y = col_of(rows, col)
+    point = series(ax, x, y, i, label, filled=filled)
+    ax.errorbar(x, y, yerr=[_ci(r, col) for r in rows], fmt="none", ecolor="black",
+                elinewidth=0.6, capsize=2)  # fmt: skip
+    return point
+
+
+def col_of(rows: Sequence[dict[str, str]], name: str) -> list[float]:
+    return col(rows, name)
+
+
+def a1_tau(exp: Exp) -> tuple[Figure, str]:
+    t = need(exp.table, "workload", "fetch_policy", "variant", "queries", "tau_pq",
+             "tau_spectral")  # fmt: skip
+    fig = new_figure((6.5, 3.6))
+    axes = fig.subplots(1, 2, sharey=True)
+    workloads_ = sorted({r["workload"] for r in t.rows})
+    for ax, (column, title) in zip(axes, (("tau_pq", "PQ-tree"), ("tau_spectral", "spectral")),
+                                   strict=True):  # fmt: skip
+        labels = []
+        for i, w in enumerate(workloads_):
+            rows = sorted(t.where(workload=w, fetch_policy="all_l2", variant="main"),
+                          key=lambda r: float(r["queries"]))  # fmt: skip
+            if rows:
+                labels.append(_ci_series(ax, col(rows, "queries"), rows, column, i, w,
+                                         filled=i % 2 == 0))  # fmt: skip
+        ax.set_xscale("log")
+        ax.set_title(title)
+        ax.set_ylim(0, 1)
+        finish(
+            ax, "queries the cloud saw (log scale)", "Kendall's tau-b" if column == "tau_pq" else ""
+        )
+        end_labels(ax, labels if column == "tau_spectral" else [])
+    if not any(ax.lines for ax in axes):
+        raise Skip("no all_l2 main rows")
+    fig.subplots_adjust(wspace=0.1)
+    return fig, (
+        "A1: Kendall's tau-b of the recovered order over touched records against the number of "
+        "queries the cloud saw, PQ-tree (neutral P-node layout) and spectral seriation; fetch "
+        "policy all_l2, main setting; one line per workload. Mean over seeds, error bars 95% "
+        "interval. Baseline (random order): 0. Log x axis. Source: A1_summary.csv."
+    )
+
+
+def a2_error(exp: Exp) -> tuple[Figure, str]:
+    t = need(exp.table, "workload", "estimator", "prior", "orientation", "scope", "queries",
+             "advantage_mae", "fetch_policy")  # fmt: skip
+    fig = new_figure()
+    ax = fig.subplots()
+    labels = []
+    for i, w in enumerate(sorted({r["workload"] for r in t.rows})):
+        rows = sorted(
+            t.where(workload=w, estimator="interval", prior="matched", orientation="workload_fit",
+                    scope="touched", fetch_policy="all_l2"),
+            key=lambda r: float(r["queries"]),
+        )  # fmt: skip
+        if rows:
+            labels.append(_ci_series(ax, col(rows, "queries"), rows, "advantage_mae", i, w,
+                                     filled=i % 2 == 0))  # fmt: skip
+    if not labels:
+        raise Skip("no interval-estimator rows")
+    ax.axhline(0, color="black", linewidth=0.8)
+    ax.set_xscale("log")
+    finish(ax, "queries the cloud saw (log scale)", "error reduction over baseline (km/h)")
+    end_labels(ax, labels)
+    return fig, (
+        "A2: mean absolute error of the baseline (the prior median) minus that of the attack, "
+        "km/h, against queries; interval-averaged estimator, matched prior, workload-fit "
+        "orientation, touched records, fetch policy all_l2; above 0 the attack beats the "
+        "baseline. Mean over seeds, error bars 95% interval. Log x axis. Source: A2_summary.csv."
+    )
+
+
+def _a3_lines(exp: Exp, column: str, ylabel: str, what: str) -> tuple[Figure, str]:
+    t = need(exp.table, "n_min", "k_min", "area_type", "workload", "fetch_policy", "variant",
+             "definition", "area_class", column)  # fmt: skip
+    fig = new_figure()
+    ax = fig.subplots()
+    labels = []
+    for i, area in enumerate(("main", "sparse")):
+        for j, policy in enumerate(("all_l2", "live_only")):
+            rows = sorted(
+                t.where(area_type=area, workload="realistic_limits", fetch_policy=policy,
+                        variant="main", definition="limit", area_class="all"),
+                key=lambda r: float(r["k_min"]),
+            )  # fmt: skip
+            if rows:
+                p = _ci_series(ax, col(rows, "k_min"), rows, column, 2 * i + j,
+                               f"{area}, {policy}", filled=j == 0)  # fmt: skip
+                labels.append(p)
+    if not labels:
+        raise Skip("no realistic_limits rows")
+    ax.axhline(0, color="black", linewidth=0.8)
+    ks = sorted({float(r["k_min"]) for r in t.rows})
+    ax.set_xticks(ks)
+    ax.set_xticklabels([f"k={k:g}" for k in ks])
+    finish(ax, "k_min (with its n_min)", ylabel)
+    end_labels(ax, labels)
+    return fig, (
+        f"A3: {what} against k_min, per area type and fetch policy; realistic workload with "
+        "speed-limit thresholds, speeding as over the road's limit, past windows on. Mean over "
+        "seeds, error bars 95% interval. Source: A3_summary.csv."
+    )
+
+
+def a3_advantage(exp: Exp) -> tuple[Figure, str]:
+    return _a3_lines(exp, "advantage", "accuracy minus baseline accuracy",
+                     "attacker advantage (accuracy minus the prior-only baseline's)")  # fmt: skip
+
+
+def a3_confident(exp: Exp) -> tuple[Figure, str]:
+    what = "confident correct inferences of speeding (P >= 0.95 and speeding)"
+    return _a3_lines(exp, "confident_correct_speeding", "share of targets", what)
+
+
+def a6a_error(exp: Exp) -> tuple[Figure, str]:
+    t = need(exp.table, "estimator", "mae", "baseline_mae")
+    fig = new_figure((6.5, 2.8))
+    ax = fig.subplots()
+    names = [("main", "serving zone"), ("naive", "600 m (naive)")]
+    vals = []
+    for est, _label in names:
+        rows = t.where(estimator=est)
+        if rows:
+            vals.append(sum(col(rows, "mae")) / len(rows))
+    if not vals:
+        raise Skip("no A6a rows")
+    base = sum(col(t.rows, "baseline_mae")) / len(t.rows)
+    labels = [*[n[1] for n in names][: len(vals)], "baseline (prior median)"]
+    for i, v in enumerate([*vals, base]):
+        bars(ax, [i], [v], i if i < 2 else 3, 0.6, labels[i])
+    ax.set_xticks(list(range(len(labels))))
+    ax.set_xticklabels(labels)
+    ax.grid(False, axis="x")
+    finish(ax, "estimator", "mean absolute error (km/h)")
+    return fig, (
+        "A6a: mean absolute error of each visit's estimated speed, averaged over RSUs (means over "
+        "seeds), for the serving-zone estimator, the naive 600 m estimator and the baseline "
+        "(the prior median). Source: A6a_summary.csv."
+    )
+
+
 CHARTS: dict[str, list[tuple[str, ChartFn]]] = {
+    "attack_A1": [("tau-b against queries", a1_tau)],
+    "attack_A2": [("error against queries", a2_error)],
+    "attack_A3": [
+        ("advantage against k_min", a3_advantage),
+        ("confident inferences against k_min", a3_confident),
+    ],
+    "attack_A6a": [("dwell-time speed error", a6a_error)],
     "E1_storage": [("index bytes per record", e1_bytes), ("index-to-payload ratio", e1_ratio)],
     "E2_build": [
         ("build time vs n", e2_build),
@@ -2037,6 +2233,42 @@ def appendix(exps: dict[str, Exp]) -> str:
     return "\n".join(out)
 
 
+ATTACKS: list[tuple[str, str]] = [
+    ("A1", "Attack A1: order reconstruction (cloud)"),
+    ("A2", "Attack A2: value reconstruction (cloud)"),
+    ("A3", "Attack A3: per-vehicle inference (cloud)"),
+    ("A3_vehicles_per_index", "Attack A3: distinct vehicles per index"),
+    ("A6a", "Attack A6a: speed from dwell time (RSU)"),
+    ("A6b", "Attack A6b: query timing disclosure (RSU)"),
+    ("A6c", "Attack A6c: linking across RSUs (collusion experiment)"),
+]
+
+
+def _attack_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The attack runner's metadata, in the fields the report reads."""
+    if meta is None:
+        return None
+    seeds = meta.get("seeds") or []
+    return {
+        **meta,
+        "title": meta.get("attack", ""),
+        "repeats": len(seeds),
+        "warmup": 0,
+        "duration_s": meta.get("runtime_s", ""),
+        "backends": ["in-process simulation (rangesse.sim), cloud on memory storage"],
+        "environment": {
+            "git_commit": meta.get("git_commit"),
+            "python": meta.get("python"),
+            "platform": meta.get("machine"),
+        },
+        "seeds": {"seeds": ", ".join(str(s) for s in seeds)},
+        "columns": {
+            "*_ci95": "half-width of the 95% interval over seeds (1.96 standard errors)",
+            "seeds": "seeds behind each row",
+        },
+    }
+
+
 def load_all(results: Path) -> dict[str, Exp]:
     exps: dict[str, Exp] = {}
     for key, heading in EXPERIMENTS:
@@ -2050,6 +2282,16 @@ def load_all(results: Path) -> dict[str, Exp]:
             csv_path,
             json_path,
         )
+    for name, heading in ATTACKS:
+        csv_path = results / "attacks" / f"{name}_summary.csv"
+        json_path = results / "attacks" / f"{name}.json"
+        table = load_csv(csv_path)
+        if table is None:
+            continue
+        exps[f"attack_{name}"] = Exp(
+            f"attack_{name}", name, heading, table, _attack_meta(load_json(json_path)),
+            csv_path, json_path,
+        )  # fmt: skip
     probe_dir = results / "probe_latency"
     if probe_dir.is_dir():
         probe = {p.stem: t for p in sorted(probe_dir.glob("*.csv")) if (t := load_csv(p))}

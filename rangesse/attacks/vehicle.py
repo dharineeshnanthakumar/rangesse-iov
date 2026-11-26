@@ -6,17 +6,22 @@ takes A1's hybrid order at the last query it saw, oriented by A2's workload-fit 
 last record is the high-speed end. A fetch set is anchored at the high end when it holds that
 record (SPEC-QUESTION 89).
 
-1. Certain negative. A query is a speeding query when one of its fetch sets, in any index, is
+1. Confident negative (formerly "certain negative"; it is exact only without past windows,
+   SPEC-QUESTION 89). A query is a speeding query when one of its fetch sets, in any index, is
    anchored at the high end. If such a query searched V's index and fetched nothing from it,
    P(V speeding) = 0.
-2. Otherwise, c (the speeding records in V's indexes) is the size of the largest anchored set of
-   each index, summed over V's indexes, and n their records. With m = V's expected records in W
+2. Otherwise, c (the records over V's road limit in V's indexes) comes from each index's
+   anchored sets (SPEC-QUESTION 91): the workload's threshold queries ("speed >= x", known from
+   its shape) give nested anchored sets, so the distinct anchored set sizes, largest first, are
+   matched to the thresholds, lowest first, and c is the size matched to V's limit (the last
+   size when there are fewer sizes than thresholds; the largest when the workload has no
+   thresholds). Summed over V's indexes; n is their records. With m = V's expected records in W
    (its presence / the public report interval, at least one),
    P = 1 - C(n - c, m) / C(n, m): the chance that one of V's m records is among the c.
 3. Guess "speeding" when P > 0.5; P is the score.
 
-The no-leakage baseline, with the same prior knowledge: each of V's m records is speeding with
-the prior's rate p, so P = 1 - (1 - p) ** m.
+The no-leakage baseline, with the same prior knowledge: each of V's m records is over its
+limit with the public rate p for V's road type, so P = 1 - (1 - p) ** m.
 """
 
 from __future__ import annotations
@@ -28,11 +33,7 @@ from dataclasses import dataclass
 from rangesse.attacks.order import A1Result, IndexOrder
 from rangesse.attacks.ownership import split_fetch
 from rangesse.attacks.prior import A3Prior
-from rangesse.attacks.values import (
-    interval_estimates,
-    prior_speeding_rate,
-    workload_fit_reverse,
-)
+from rangesse.attacks.values import interval_estimates, workload_fit_reverse
 from rangesse.attacks.views import CloudView
 
 
@@ -41,7 +42,7 @@ class A3Decision:
     area: str
     probability: float
     guess: bool
-    certain_negative: bool
+    confident_negative: bool
     indexes_known: int  # how many of the given indexes the attacker had an order for
     n: int
     c: int
@@ -96,10 +97,13 @@ class _Evidence:
                         self.empty[i] = self.empty.get(i, 0) + 1
         self.size = {i: len(rids) for i, rids in own.owner.items()}
 
-    def c_of(self, index_id: str) -> int:
+    def c_of(self, index_id: str, limit: int, thresholds: Sequence[int]) -> int:
         top = self.top.get(index_id)
-        anchored = [len(s) for s in self.sets.get(index_id, []) if top in s]
-        return min(max(anchored, default=0), self.size.get(index_id, 0))
+        sizes = sorted({len(s) for s in self.sets.get(index_id, []) if top in s}, reverse=True)
+        if not sizes:
+            return 0
+        rank = sum(1 for x in sorted(thresholds) if x < limit) if thresholds else 0
+        return min(sizes[min(rank, len(sizes) - 1)], self.size.get(index_id, 0))
 
 
 def run_a3(view: CloudView, a1: A1Result, priors: Sequence[A3Prior]) -> list[A3Decision]:
@@ -109,18 +113,17 @@ def run_a3(view: CloudView, a1: A1Result, priors: Sequence[A3Prior]) -> list[A3D
     evidence = _Evidence(view, a1, priors[0])
     out = []
     for p in priors:
-        rate = prior_speeding_rate(p.speed_quantiles, p.speeding_kmh)
         m = max(1, round(p.presence_s / p.report_interval_s))
-        baseline = 1.0 - (1.0 - rate) ** m
+        baseline = 1.0 - (1.0 - p.road_speeding_rate) ** m
         known = [i for i in (p.index_ids or ()) if i in evidence.size]
-        certain = any(evidence.empty.get(i, 0) > 0 for i in known)
+        confident = any(evidence.empty.get(i, 0) > 0 for i in known)
         n = sum(evidence.size[i] for i in known)
-        c = sum(evidence.c_of(i) for i in known)
-        if certain:
+        c = sum(evidence.c_of(i, p.speeding_kmh, p.workload_thresholds) for i in known)
+        if confident:
             prob = 0.0
         elif not known:
             prob = baseline  # no index to read: no evidence beyond the prior
         else:
             prob = hypergeometric_any(n, c, m)
-        out.append(A3Decision(p.area, prob, prob > 0.5, certain, len(known), n, c, m, baseline))
+        out.append(A3Decision(p.area, prob, prob > 0.5, confident, len(known), n, c, m, baseline))
     return out

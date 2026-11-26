@@ -137,6 +137,7 @@ class A1Result:
     checkpoints: dict[int, list[IndexOrder]] = field(default_factory=dict)
 
 
+# SPEC-QUESTION: 83  under live_only, a query with a past window fetches a non-interval set
 def run_a1(view: CloudView, prior: A1Prior, checkpoints: Sequence[int] = CHECKPOINTS) -> A1Result:
     """Rebuild each index's order from the queries, keeping the result for every index alive
     at each checkpoint (the q-th query the cloud saw)."""

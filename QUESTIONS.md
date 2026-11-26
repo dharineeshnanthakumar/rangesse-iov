@@ -463,3 +463,18 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     `results/attacks/` for the SUMMARY.md sections, and the charts go into `rangesse/eval/report.py`.
 81. **[Resolved]** **Branch base.** *Resolution:* `report` merged into `main` after its tests passed; `attacks`
     branches from `main`, with docs/ATTACKS.md and the SPEC.md re-export as its first, docs-only commit.
+82. **[Open]** **Which frontier of a PQ-tree is "the" order (A §3, A §4)?** A P-node's children are unordered, so
+    a frontier lays them out arbitrarily. The Booth-Lueker templates happen to append each new group of full
+    children at the end. With threshold queries the sets are nested at the high end, so that template order
+    puts the most-queried records last and gives a tau-b of about 0.2 that the tree itself does not encode.
+    *Reading for now:* a P-node's children are laid out by a key that carries no information (the smallest
+    random rid below each child), so the PQ-tree's tau-b reflects only what its Q-nodes fix. A2 uses this
+    frontier. Spectral seriation, which does use the nesting, is unaffected. (`rangesse/attacks/pqtree.py`
+    `frontier`)
+83. **[Open]** **live_only sets are not intervals when a query has a time window (A §3 step 2).** A §3 says that
+    under live_only each set is exactly the matching records, a contiguous run. The Phase 2 export gives half
+    its queries a window ending in the past, and live_only then fetches only the matches inside the window,
+    which is not contiguous in the speed order. In a trial (uniform ranges, 2,000 queries) about a fifth of the
+    live_only sets were dropped as contradictions. *Reading for now:* keep the export's windows, since they
+    are part of the realistic workload, and report the dropped-set count. The alternative is an export option
+    that leaves out past windows for A1 runs. (`rangesse/eval/trace_export.py` `run_phase2`)

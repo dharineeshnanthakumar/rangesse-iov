@@ -291,6 +291,7 @@ class PQTree:
         out: list[Any] = []
         if self.root is None:
             return out
+        # SPEC-QUESTION: 82  P-node children by a key that carries no information
         smallest: dict[_Node, Any] = {}
 
         def key(node: _Node) -> Any:

@@ -87,3 +87,46 @@ def mismatched_prior(seed: int, workload: str = "uniform") -> A2Prior:
         workload_shape=f"{WORKLOAD_SHAPE}; workload {workload}",
         workload_touch_profile=touch_profile(workload, seed),
     )
+
+
+NEIGHBOUR_RANGE_M = 1500.0  # RSUs within this distance count as an RSU's neighbours
+
+
+def a6_prior(settings: Any, rsu_id: int) -> Any:
+    """What an RSU knows about its surroundings (A §2, SPEC-QUESTION 72): its own position and
+    coverage, the roads through it, and the positions of the RSUs around it. From the public
+    road layout, never from a run's ground truth."""
+    from rangesse.attacks.prior import A6Prior
+    from rangesse.sim.layout import grid
+
+    layout = grid(
+        settings.rows,
+        settings.cols,
+        settings.spacing_m,
+        settings.coverage_m,
+        highway_rows=settings.highway_rows,
+    )
+    site = next(s for s in layout.rsus if s.rsu_id == rsu_id)
+
+    def latlon(node: Any) -> tuple[float, float]:
+        return layout.latlon(*layout.xy_of(node))
+
+    roads = tuple(
+        (latlon(seg.a), latlon(seg.b)) for seg in layout.segments if site.node in (seg.a, seg.b)
+    )
+    sx, sy = layout.xy_of(site.node)
+    neighbours = tuple(
+        (s.rsu_id, s.lat, s.lon)
+        for s in layout.rsus
+        if s.rsu_id != rsu_id
+        and ((layout.xy_of(s.node)[0] - sx) ** 2 + (layout.xy_of(s.node)[1] - sy) ** 2) ** 0.5
+        <= NEIGHBOUR_RANGE_M
+    )
+    return A6Prior(
+        rsu_id=rsu_id,
+        lat=site.lat,
+        lon=site.lon,
+        coverage_m=site.coverage_m,
+        roads=roads,
+        neighbours=neighbours,
+    )

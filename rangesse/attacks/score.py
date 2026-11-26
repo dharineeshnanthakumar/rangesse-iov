@@ -18,12 +18,15 @@ from scipy.stats import kendalltau
 
 from rangesse.attacks.order import A1Result
 from rangesse.attacks.ownership import Ownership
+from rangesse.attacks.rsu import A6aResult, A6cResult, sessions_of
 from rangesse.attacks.values import (
     SPEEDING_KMH,
     A2Result,
     prior_median,
     prior_speeding_rate,
 )
+from rangesse.attacks.vehicle import A3Decision
+from rangesse.attacks.views import RsuView
 
 GROUND_TRUTH_FILE = "ground_truth.json"
 
@@ -347,3 +350,185 @@ def score_a2(result: A2Result, truth: Truth, prior_name: str) -> list[dict[str, 
                 row["advantage_recall"] = row["recall"] - row["baseline_recall"]
                 rows.append(row)
     return rows
+
+
+# --- A3 (A §5) --------------------------------------------------------------------------------
+
+
+def auc(scores: Sequence[float], labels: Sequence[bool]) -> float:
+    """Area under the ROC curve (the Mann-Whitney statistic, ties counted half)."""
+    pos = [s for s, y in zip(scores, labels, strict=True) if y]
+    neg = [s for s, y in zip(scores, labels, strict=True) if not y]
+    if not pos or not neg:
+        return math.nan
+    order = sorted(scores)
+    ranks: dict[float, float] = {}
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and order[j + 1] == order[i]:
+            j += 1
+        ranks[order[i]] = (i + j) / 2 + 1
+        i = j + 1
+    rank_sum = sum(ranks[s] for s in pos)
+    return (rank_sum - len(pos) * (len(pos) + 1) / 2) / (len(pos) * len(neg))
+
+
+def score_a3(
+    decisions: Sequence[A3Decision], labels: Sequence[bool], classes: Sequence[str]
+) -> list[dict[str, Any]]:
+    """Rows for all targets and per area class: accuracy, AUC and confident correct
+    inferences (SPEC-QUESTION 89), each against the prior-only baseline."""
+    rows = []
+    for cls in ("all", "quiet", "busy"):
+        idx = [i for i, c in enumerate(classes) if cls in ("all", c)]
+        if not idx:
+            continue
+        d = [decisions[i] for i in idx]
+        y = [labels[i] for i in idx]
+        acc = sum(1 for x, t in zip(d, y, strict=True) if x.guess == t) / len(d)
+        base_acc = sum(
+            1 for x, t in zip(d, y, strict=True) if (x.baseline_probability > 0.5) == t
+        ) / len(d)
+        confident_speeding = sum(
+            1 for x, t in zip(d, y, strict=True) if x.probability >= 0.95 and t
+        ) / len(d)
+        confident_any = sum(
+            1
+            for x, t in zip(d, y, strict=True)
+            if (x.probability >= 0.95 and t) or (x.probability <= 0.05 and not t)
+        ) / len(d)
+        base_conf = sum(
+            1 for x, t in zip(d, y, strict=True) if x.baseline_probability >= 0.95 and t
+        ) / len(d)
+        certain = [(x, t) for x, t in zip(d, y, strict=True) if x.certain_negative]
+        rows.append(
+            {
+                "area_class": cls,
+                "targets": len(d),
+                "speeding_share": sum(y) / len(y),
+                "accuracy": acc,
+                "baseline_accuracy": base_acc,
+                "advantage": acc - base_acc,
+                "auc": auc([x.probability for x in d], y),
+                "baseline_auc": auc([x.baseline_probability for x in d], y),
+                "confident_correct_speeding": confident_speeding,
+                "baseline_confident_correct_speeding": base_conf,
+                "confident_correct_any": confident_any,
+                "certain_negatives": len(certain),
+                "certain_negatives_right": sum(1 for _, t in certain if not t),
+                "mean_m": sum(x.m for x in d) / len(d),
+                "mean_n": sum(x.n for x in d) / len(d),
+            }
+        )
+    return rows
+
+
+# --- A6 (A §6) --------------------------------------------------------------------------------
+
+
+def report_speeds(truth: Truth) -> dict[str, int]:
+    """Envelope digest -> the reported speed of its RECORD (scoring only)."""
+    speed_of = {(r["vid"], r["seq"]): int(r["speed"]) for r in truth.raw.get("reports", [])}
+    out = {}
+    for digest, env in truth.raw.get("envelopes", {}).items():
+        key = (env["vid"], env["seq"])
+        if env.get("type") == "RECORD" and key in speed_of:
+            out[digest] = speed_of[key]
+    return out
+
+
+def score_a6a(
+    result: A6aResult, truth: Truth, speed_table: Sequence[float]
+) -> list[dict[str, Any]]:
+    """Per estimator (main, naive): error against each visit's true mean reported speed, and
+    speeding precision and recall, against the baseline of the public prior's median (and, for
+    speeding, guessing at the prior's rate)."""
+    speeds = report_speeds(truth)
+    median = prior_median(speed_table)
+    rate = prior_speeding_rate(speed_table)
+    visits = []
+    for v in result.visits:
+        known = [speeds[d] for d in v.digests if d in speeds]
+        if known:
+            visits.append((v, sum(known) / len(known)))
+    rows: list[dict[str, Any]] = []
+    if not visits:
+        return rows
+    true_share = sum(1 for _, t in visits if t >= SPEEDING_KMH) / len(visits)
+    base = _errors([(median, round(t)) for _, t in visits])
+    for name in ("main", "naive"):
+        pairs = [(v.main_kmh if name == "main" else v.naive_kmh, t) for v, t in visits]
+        err = sum(abs(e - t) for e, t in pairs) / len(pairs)
+        tp = sum(1 for e, t in pairs if e >= SPEEDING_KMH and t >= SPEEDING_KMH)
+        predicted = sum(1 for e, _ in pairs if e >= SPEEDING_KMH)
+        actual = sum(1 for _, t in pairs if t >= SPEEDING_KMH)
+        rows.append(
+            {
+                "rsu_id": result.prior.rsu_id,
+                "estimator": name,
+                "visits": len(pairs),
+                "interval_s": result.interval_s,
+                "zone_m": result.zone_m,
+                "mae": err,
+                "baseline_mae": base["mae"],
+                "advantage_mae": base["mae"] - err,
+                "precision": tp / predicted if predicted else math.nan,
+                "recall": tp / actual if actual else math.nan,
+                "true_speeding_share": true_share,
+                "baseline_precision": true_share,
+                "baseline_recall": rate,
+            }
+        )
+    return rows
+
+
+def score_a6b(rsu_id: int, fetch_times: Sequence[float], truth: Truth) -> dict[str, Any]:
+    """The share of all queries asked whose timing this RSU learnt, checked against ground truth
+    (queries whose window reached the present with the RSU in S)."""
+    queries = truth.raw.get("queries", [])
+    expected = sum(
+        1 for q in queries if q.get("rsus_read") and rsu_id in q.get("rsus_selected", [])
+    )
+    return {
+        "rsu_id": rsu_id,
+        "queries": len(queries),
+        "learnt": len(fetch_times),
+        "expected": expected,
+        "share": len(fetch_times) / len(queries) if queries else math.nan,
+    }
+
+
+def score_a6c(result: A6cResult, a: RsuView, b: RsuView, truth: Truth) -> dict[str, Any]:
+    """COLLUSION EXPERIMENT. Linking accuracy over sessions whose vehicle really did start a
+    session at the second RSU within the window, against picking at random among the
+    candidates."""
+    env = truth.raw.get("envelopes", {})
+
+    def vid_of(digests: Sequence[str]) -> str | None:
+        vids = {env[d]["vid"] for d in digests if d in env}
+        return next(iter(vids)) if len(vids) == 1 else None
+
+    vid_a = {s.session: vid_of(s.digests) for s in sessions_of(a)}
+    start_b = {s.session: (s.submits[0], vid_of(s.digests)) for s in sessions_of(b)}
+    end_a = {s.session: s.submits[-1] for s in sessions_of(a)}
+    right = total = 0
+    random_hits = 0.0
+    for link in result.links:
+        vid = vid_a.get(link.ending)
+        end = end_a[link.ending]
+        truth_next = [
+            s for s, (t, v) in start_b.items() if v == vid and end < t <= end + result.window_s
+        ]
+        if not truth_next or not link.candidates:
+            continue
+        total += 1
+        right += int(link.starting in truth_next)
+        random_hits += 1.0 / link.candidates
+    return {
+        "label": result.label,
+        "rsus": f"{result.rsus[0]}-{result.rsus[1]}",
+        "links_scored": total,
+        "accuracy": right / total if total else math.nan,
+        "random_baseline": random_hits / total if total else math.nan,
+    }

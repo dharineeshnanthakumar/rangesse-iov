@@ -532,3 +532,44 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     highways or a speed generator parameter. *Reading for now:* nothing changed; A3 waits for a decision.
     (`rangesse/datagen/speeds.py` `segment_speed`, `rangesse/sim/vehicles.py`)
 
+89. **[Open]** **A3's mechanics, which A §5 leaves open (#70, #71).** *Readings for now:*
+    - **High end.** Each of V's indexes uses A1's hybrid order at the last query the cloud saw, oriented by
+      A2's workload-fit rule; a fetch set is anchored at the high end when it holds that order's top
+      record.
+    - **Speeding query.** A query is one when any of its fetch sets, in any index, is anchored.
+    - **Empty response.** The speeding query searched V's index and fetched nothing from it. In local I1
+      mode with all_l2 a searched index always returns its node's list, so this arises only under
+      live_only (or remote I1's random token).
+    - **c, n, m.** c is the largest anchored set of each of V's indexes, summed over them; n is their
+      records; m = round(presence / report interval), at least 1.
+    - **Which indexes.** The worst-case indexes are those alive at the last query the cloud saw that hold
+      some of the area's records for W. The evidence is those indexes' own fetch sets; sets on earlier
+      versions of the same records are not carried over.
+    - **Confidence.** Confident correct inferences are reported two ways: P >= 0.95 and truly speeding
+      (the harm figure), and either P >= 0.95 and speeding or P <= 0.05 and not.
+    - **Baseline.** 1 - (1 - p) ** m, with p the prior's speeding rate.
+
+    *Findings from a single trial (3 x 3 grid, rare-speeding layout, live_only, realistic):*
+    - At (1, 1) an index still pools many vehicles (about 480 records on average across V's indexes),
+      because Delta batching and merges mix them; the rule's effect cannot show as "single-vehicle
+      indexes" in this simulation.
+    - Under live_only with past windows, some certain negatives are wrong (30 of 305): a speeding query
+      whose window misses V's fast records fetches nothing from V's index. Accuracy came out below the
+      baseline. (`rangesse/attacks/vehicle.py`, `rangesse/attacks/sampler.py`)
+90. **[Open]** **A6's estimator details (A §6, #72).** *Readings for now:*
+    - **Zone length.** On each road out of the RSU, the serving zone ends halfway to the nearest
+      neighbouring RSU along that road, capped at the coverage radius. A visit's length is the mean over
+      pairs of roads (about 500 m on this grid).
+    - **Main estimate.** Zone length / (last - first submission + one interval). It is capped by
+      (half the zone + coverage radius) / (first to last event of the session, ack requests included) when
+      that presence is longer.
+    - **Report interval.** Inferred by the RSU as the median gap between a session's consecutive
+      submissions, not granted.
+    - **Truth.** A visit's true speed is the mean reported speed of its envelopes. Jammed vehicles report
+      0 to 3 km/h but move at least MIN_MOVE_KMH = 3 km/h.
+    - **A6a baseline.** The baseline guesses the public speed prior's median, a statistic the RSU could
+      equally have; the prior is not given to the A6 attack itself.
+    - **A6c.** The handover window is 3 report intervals. Candidates are ranked by rhythm (phase of the
+      first submission against the ending session's last), then by gap. Accuracy counts only sessions
+      whose vehicle truly started a session at the second RSU within the window. (`rangesse/attacks/rsu.py`,
+      `rangesse/attacks/score.py`)

@@ -203,3 +203,17 @@ def test_estimate_lists_the_planned_work() -> None:
     plan = runner.estimate(runner.FULL)
     assert plan["a3_simulations"] == 40 and plan["seeds"] == 5
     assert plan["a1_streams_per_simulation"] == 7 * 2 + 2 * 3
+
+
+def test_summary_mean_and_interval_over_seeds() -> None:
+    rows = [
+        {"seed": 1, "workload": "w", "tau": 1.0, "n": 10},
+        {"seed": 2, "workload": "w", "tau": 3.0, "n": 10},
+        {"seed": 1, "workload": "v", "tau": float("nan"), "n": 4},
+    ]
+    out = {r["workload"]: r for r in runner.summarise(rows, ("workload",))}
+    # mean 2; half-width 1.96 * std (ddof 1) / sqrt(2) = 1.96 * sqrt(2) / sqrt(2)
+    assert out["w"]["tau"] == 2.0 and out["w"]["tau_ci95"] == pytest.approx(1.96)
+    assert out["w"]["seeds"] == 2 and out["w"]["n_ci95"] == 0.0
+    assert out["v"]["seeds"] == 1 and out["v"]["n"] == 4.0
+    assert out["v"]["tau"] != out["v"]["tau"]  # only NaN: NaN, not 0

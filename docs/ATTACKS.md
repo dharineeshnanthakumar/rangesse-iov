@@ -1,4 +1,4 @@
-# Attack Evaluation Specification (v0.1.3)
+# Attack Evaluation Specification (v0.1.4)
 
 Nov 26, 2026 · @Saran Prithvick
 
@@ -96,7 +96,7 @@ Once the order is known, public statistics about typical speeds turn ranks into 
 
 A3 asks the privacy question that matters most for IoV: if the cloud knows a particular car was in an area at a certain time, can it tell whether that car was speeding? It is run with the n_min / k_min rule switched effectively off and on, so it measures what the rule buys.
 
-**Scenario.** A target vehicle V was seen in RSU area R during window W, for example by a roadside camera. That fact is given to the attacker as prior knowledge. The question: did any of V's records in W have speed ≥ 100 km/h?
+**Scenario.** A target vehicle V was seen in RSU area R during window W, for example by a roadside camera. That fact is given to the attacker as prior knowledge. The question: did any of V's records in W exceed the posted limit of its road (50 km/h urban, 100 km/h highway)? The realistic workload includes "speed ≥ limit" threshold queries for both road types (#88).
 
 **Attacker's worst-case extra knowledge.** The attacker is also told which indexes hold area R's records for window W. A real cloud would first have to learn this (that's A4), so this setting gives an upper bound on the attack.
 
@@ -112,7 +112,7 @@ The attacker does not know which records are V's, since rids are random, unless 
 
 **Decision rule (stated in advance, never tuned on ground truth).**
 
-1. **Certain negative.** If a query that the attacker identifies as a speeding query (one that touches the high end of the recovered order) touched V's index and returned an empty response, then P(V speeding) = 0. Under `live_only` this evidence is exact; under `all_l2`, padding makes empty responses rarer.
+1. **Confident negative.** If a query that the attacker identifies as a speeding query (one that touches the high end of the recovered order) touched V's index and returned an empty response, then P(V speeding) = 0. This is exact only when the query had no past time window, which the attacker cannot see, so its error rate is reported as the attacker's false confidence; it is also run on the "no past windows" variant, where it should be exact. Under `all_l2`, padding makes empty responses rarer.
 2. **Otherwise,** estimate c, the number of speeding records in the index, from the fetched sets anchored at the high end of the recovered order. Let m = V's expected number of records in W (its presence duration ÷ the public report interval). Then P(V speeding) = 1 − C(n − c, m) / C(n, m), the chance that at least one of V's m records is among the c speeding ones.
 3. Guess "speeding" if P > 0.5, and report P as the score.
 
@@ -121,10 +121,10 @@ k_min matters through the evidence. In a single-vehicle index, all n records are
 **Grid**
 
 - (n_min, k_min) ∈ {(1, 1), (16, 3), (64, 5), (256, 10)}. (1, 1) is the scheme without the rule.
-- Quiet and busy areas (vehicles per RSU, as in E6).
+- Area types: busy and quiet (vehicles per RSU, as in E6), and sparse (at most 2 vehicles present per region at any time, Delta = 10 s), the scenario where a single vehicle can fill an index. Before attacking, report the distribution of distinct vehicles per index for every setting (#88).
 - Workloads: realistic (threshold queries), uniform, and fixed width 10 km/h.
 - Fetch policy `all_l2` and `live_only`.
-- About 500 targets per setting: random (vehicle, area, window) triples, half of them speeding where the data allows. A3 uses a layout with enough highway rows that about 5–10% of records are ≥ 100 km/h, chosen from the speeding rate alone and stated in the metadata; the original layout (about 0.5% speeding) runs as a variant labelled "rare speeding" (#87). Report how balanced the targets could be. Each simulation (n_min, k_min, area type, seed) is reused for every workload and fetch policy, since those only change how the PCS is queried: 40 simulations in total.
+- About 500 targets per setting: random (vehicle, area, window) triples, half of them speeding where the data allows. The data generator is not changed. Targets are sampled stratified, about half speeding and half not, with at least 200 positives per setting, drawn from longer runs or more vehicles; the natural speeding rate is reported. A "rare speeding" variant keeps the ≥ 100 km/h definition (#87, #88). Report how balanced the targets could be. Each simulation (n_min, k_min, area type, seed) is reused for every workload and fetch policy, since those only change how the PCS is queried: 40 simulations in total.
 
 **Metrics**
 
@@ -160,7 +160,7 @@ This is a property of any roadside radio, not of the scheme. Report it as a meas
 - the handover timing gap;
 - the vehicle's reporting rhythm, since a vehicle reports at a fixed interval with a fixed phase.
 
-Metrics: linking accuracy against the number of vehicles per RSU, compared with guessing at random among the sessions that start within the handover window. Because this needs collusion, which the Phase 2 spec assumes away, report it separately as a sensitivity result.
+Metrics: linking accuracy against the number of vehicles per RSU, compared with guessing at random among the sessions that start within the handover window, over at least about 500 links per setting. Because this needs collusion, which the Phase 2 spec assumes away, report it separately as a sensitivity result.
 
 **Ground truth** for A6 comes from the simulation: the mapping from RSU sessions to vehicles, and each vehicle's true speed during each visit. It is used only for scoring.
 
@@ -228,3 +228,5 @@ Four milestones, in the same working style as the earlier phases: each ends with
 v0.1.2: neutral P-node layout for the PQ figures and a hybrid order for A2 and A3 (#82); past windows kept, with a "no past windows" variant and dropped-set counts (#83); visible vs asked query counts. Sections 3 and 4.
 
 v0.1.3: never-fetched records get the prior median (#85); interval-averaged quantile matching as A2's main estimator and a workload-fit orientation rule (#86); a highway-heavier layout for A3, with the original as a "rare speeding" variant (#87). Sections 4 and 5.
+
+v0.1.4: speeding defined against the posted limit, stratified targets, and a sparse area type for A3; confident negatives with their error rate; at least about 500 links for A6c (#88–#90). Sections 5 and 6.

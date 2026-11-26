@@ -9,7 +9,8 @@ position after the load and build, and the repetition. One warm-up pass over the
 
     python -m rangesse.eval.probe_latency --out DIR [--work-dir DIR]
 
-Writes DIR/<setup>.csv, one row per query run, for four setups: n = 2^16 at R = 10 on SQLite
+Writes DIR/<setup>.csv, one row per query run, and DIR/probe_latency.json (environment,
+including the git commit, setups, seeds and timings), for four setups: n = 2^16 at R = 10 on SQLite
 (local I1) and over HTTP (remote I1), and n = 2^14 split into k = 16 indexes, route all, on
 SQLite and over HTTP. Databases go to --work-dir (default DIR/tmp); use real storage, as the
 evaluation does. Nothing here changes the scheme or the evaluation.
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import csv
 import gc
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -111,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     bench.WORK_DIR = work
+    started = time.time()
     gc.callbacks.append(_gc_callback)
     try:
         for setup in SETUPS:
@@ -118,6 +121,22 @@ def main(argv: list[str] | None = None) -> int:
             bench.progress(f"{setup[0]}: {path}")
     finally:
         gc.callbacks.remove(_gc_callback)
+    meta = {
+        "experiment": "probe_latency",
+        "title": "Per-query latency probe (E3-like setups)",
+        "profile": "probe",
+        "started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started)),
+        "duration_s": round(time.time() - started, 1),
+        "environment": bench.environment(),
+        "setups": [
+            dict(zip(("name", "backend", "i1_mode", "n", "k", "R", "route"), s, strict=True))
+            for s in SETUPS
+        ],
+        "seeds": {"data": 1, "queries": 2, "windows": 3},
+        "queries": QUERIES,
+        "passes": {"warmup": 1, "timed": PASSES - 1},
+    }
+    (out / "probe_latency.json").write_text(json.dumps(meta, indent=2) + "\n")
     return 0
 
 

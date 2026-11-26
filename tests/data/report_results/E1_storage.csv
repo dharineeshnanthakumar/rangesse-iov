@@ -1,0 +1,5 @@
+n,i2_entries,i2_bytes_per_tuple,i1_entries_remote,i1_bytes_per_tuple_remote,c_array_bytes_local,payload_bytes_per_record,index_to_payload_local,index_to_payload_remote,verified_by_build,directory_bytes_per_record,directory_with_indexes_bytes_per_record
+1024,19458,1121.1,2251,109.91,1028,1068,1.05,1.153,True,100.0,212.0
+2048,43010,1239.1,2266,55.32,1028,1068,1.16,1.212,True,102.0,210.0
+4096,94210,1357.0,2301,28.09,1028,1068,1.271,1.297,True,98.0,200.0
+8192,204802,1475.0,2307,14.08,1028,1068,1.381,1.394,True,97.0,200.5

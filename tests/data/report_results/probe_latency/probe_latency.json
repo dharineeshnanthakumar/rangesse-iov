@@ -1,0 +1,69 @@
+{
+  "experiment": "probe_latency",
+  "title": "Per-query latency probe (E3-like setups)",
+  "profile": "probe",
+  "started": "2026-11-26T10:57:11+0530",
+  "duration_s": 293.6,
+  "environment": {
+    "git_commit": "c4ecc126ea775369d5618b3fcb97a6faca51cc5d",
+    "git_note": null,
+    "python": "3.13.13",
+    "implementation": "CPython",
+    "platform": "Linux-6.19.14-108.fc42.x86_64-x86_64-with-glibc2.41",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-11320H @ 3.20GHz",
+    "cpu_count": 8,
+    "numpy": "2.3.5",
+    "cryptography": "50.0.2",
+    "sqlite": "3.47.2",
+    "work_dir": "results/tmp/probe",
+    "work_dir_filesystem": "btrfs"
+  },
+  "setups": [
+    {
+      "name": "sqlite_local_n65536_R10",
+      "backend": "sqlite",
+      "i1_mode": "local",
+      "n": 65536,
+      "k": 1,
+      "R": 10,
+      "route": "all"
+    },
+    {
+      "name": "http_remote_n65536_R10",
+      "backend": "http",
+      "i1_mode": "remote",
+      "n": 65536,
+      "k": 1,
+      "R": 10,
+      "route": "all"
+    },
+    {
+      "name": "sqlite_local_n16384_k16_all",
+      "backend": "sqlite",
+      "i1_mode": "local",
+      "n": 16384,
+      "k": 16,
+      "R": 10,
+      "route": "all"
+    },
+    {
+      "name": "http_local_n16384_k16_all",
+      "backend": "http",
+      "i1_mode": "local",
+      "n": 16384,
+      "k": 16,
+      "R": 10,
+      "route": "all"
+    }
+  ],
+  "seeds": {
+    "data": 1,
+    "queries": 2,
+    "windows": 3
+  },
+  "queries": 20,
+  "passes": {
+    "warmup": 1,
+    "timed": 5
+  }
+}

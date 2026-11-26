@@ -1,0 +1,17 @@
+skew,workload,R,fetch_policy,queries,true_results,fetched,overhead,median_overhead_per_query,p95_overhead_per_query,queries_without_results
+0.0,fixed_width_1,1,all_l2,100,6676,13602,2.037,1.969,2.996,48
+0.0,fixed_width_10,10,all_l2,100,63731,124525,1.954,1.899,2.828,44
+0.0,uniform,,all_l2,100,484634,693984,1.432,1.345,2.251,20
+0.0,realistic,,all_l2,100,145652,253952,1.744,1.775,2.209,0
+0.0,fixed_width_1,1,live_only,100,6676,6676,1.0,1.0,1.0,48
+0.0,fixed_width_10,10,live_only,100,63731,63731,1.0,1.0,1.0,44
+0.0,uniform,,live_only,100,484634,484634,1.0,1.0,1.0,20
+0.0,realistic,,live_only,100,145652,145652,1.0,1.0,1.0,0
+0.9,fixed_width_1,1,all_l2,100,5725,11502,2.009,1.744,2.522,63
+0.9,fixed_width_10,10,all_l2,100,70543,140078,1.986,1.806,3.051,52
+0.9,uniform,,all_l2,100,521682,609360,1.168,1.264,1.872,27
+0.9,realistic,,all_l2,100,116813,210432,1.801,1.898,2.153,0
+0.9,fixed_width_1,1,live_only,100,5725,5725,1.0,1.0,1.0,63
+0.9,fixed_width_10,10,live_only,100,70543,70543,1.0,1.0,1.0,52
+0.9,uniform,,live_only,100,521682,521682,1.0,1.0,1.0,27
+0.9,realistic,,live_only,100,116813,116813,1.0,1.0,1.0,0

@@ -48,9 +48,11 @@ def test_seriation_orders_components_and_unseen_records() -> None:
     hidden_a = ["a1", "a2", "a3", "a4"]
     hidden_b = ["b1", "b2", "b3"]
     sets = [{"a1", "a2"}, {"a2", "a3"}, {"a3", "a4"}, {"b1", "b2"}, {"b2", "b3"}]
-    got = spectral_order(sorted([*hidden_a, *hidden_b, "z"]), sets)
-    assert got[:4] in (hidden_a, hidden_a[::-1]) and got[4:7] in (hidden_b, hidden_b[::-1])
-    assert got[7] == "z"
+    got = spectral_order(sorted([*hidden_a, *hidden_b, "y", "z"]), sets)
+    # SPEC-QUESTION 85: the records no set holds go together in the middle of the order
+    assert got[3:5] == ["y", "z"]
+    rest = [r for r in got if r not in ("y", "z")]
+    assert rest[:4] in (hidden_a, hidden_a[::-1]) and rest[4:] in (hidden_b, hidden_b[::-1])
 
 
 # --- Ownership ------------------------------------------------------------------------------

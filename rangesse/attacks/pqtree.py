@@ -14,7 +14,7 @@ is always a Q-node whose children run from empty to full.
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Iterator
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from typing import Any, Literal
 
 Kind = Literal["L", "P", "Q"]
@@ -284,22 +284,41 @@ class PQTree:
 
     # --- Reading the tree -------------------------------------------------------------------
 
-    def frontier(self) -> list[Any]:
-        """The leaves in one order the tree allows. A P-node's children are unordered, so they
-        are laid out by a key that carries no information (the smallest label below each, i.e.
-        a random rid); the order in which the templates happened to place them would."""
+    def frontier(self, position: Mapping[Any, float] | None = None) -> list[Any]:
+        """The leaves in one order the tree allows.
+
+        Without ``position``, a P-node's children are laid out by a key that carries no
+        information (the smallest label below each, i.e. a random rid), not in the order the
+        templates happened to place them (SPEC-QUESTION 82). With ``position`` (each leaf's
+        place in another order, e.g. spectral seriation), the hybrid order: a P-node's children
+        by their mean position, and each Q-node reversed when its first child's mean position
+        comes after its last child's (SPEC-QUESTION 84)."""
         out: list[Any] = []
         if self.root is None:
             return out
-        # SPEC-QUESTION: 82  P-node children by a key that carries no information
         smallest: dict[_Node, Any] = {}
+        mean: dict[_Node, tuple[float, int]] = {}
 
-        def key(node: _Node) -> Any:
+        def neutral(node: _Node) -> Any:
             if node not in smallest:
                 smallest[node] = (
-                    repr(node.label) if node.kind == "L" else min(key(c) for c in node.children)
+                    repr(node.label) if node.kind == "L" else min(neutral(c) for c in node.children)
                 )
             return smallest[node]
+
+        def total(node: _Node) -> tuple[float, int]:
+            if node not in mean:
+                if node.kind == "L":
+                    assert position is not None
+                    mean[node] = (float(position.get(node.label, 0.0)), 1)
+                else:
+                    parts = [total(c) for c in node.children]
+                    mean[node] = (sum(p[0] for p in parts), sum(p[1] for p in parts))
+            return mean[node]
+
+        def at(node: _Node) -> tuple[float, Any]:
+            s, n = total(node)
+            return (s / n, neutral(node))
 
         stack = [self.root]
         while stack:
@@ -307,9 +326,13 @@ class PQTree:
             if node.kind == "L":
                 out.append(node.label)
             elif node.kind == "P":
+                key = neutral if position is None else at
                 stack.extend(sorted(node.children, key=key, reverse=True))
             else:
-                stack.extend(reversed(node.children))
+                kids = node.children
+                if position is not None and at(kids[0])[0] > at(kids[-1])[0]:
+                    kids = kids[::-1]
+                stack.extend(reversed(kids))
         return out
 
     def structure(self) -> Any:

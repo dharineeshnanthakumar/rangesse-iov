@@ -1,0 +1,69 @@
+"""Harness side: builds the public knowledge an attack is granted (A §2), never from the
+attacked run's ground truth.
+
+The matched speed prior (A §4) comes from an independent simulation with the same settings and
+another seed (SPEC-QUESTION 77). The mismatched prior comes from the Phase 1 generator with a
+different road-type mix and a skew. Its parameters are stated here and not tuned.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from rangesse.attacks.prior import A2Prior
+from rangesse.datagen.speeds import generate
+
+TABLE = 1000  # quantile table entries
+WORKLOAD_SHAPE = "threshold queries for speeding are common"
+# The mismatched prior: more highway traffic than the simulation's grid, and skewed
+MISMATCHED_WEIGHTS = (0.30, 0.50, 0.20)  # urban, highway, congestion
+MISMATCHED_SKEW = 0.25
+MISMATCHED_N = 200_000
+
+
+def quantile_table(speeds: Sequence[float] | np.ndarray, size: int = TABLE) -> tuple[float, ...]:
+    """The empirical quantiles at (j + 0.5) / size, j = 0 .. size - 1."""
+    values = np.sort(np.asarray(speeds, dtype=float))
+    if len(values) == 0:
+        raise ValueError("no speeds")
+    u = (np.arange(size) + 0.5) / size
+    return tuple(float(v) for v in np.quantile(values, u))
+
+
+def simulated_speeds(settings: Any, seconds: float, seed: int, work: Path) -> list[int]:
+    """Report speeds from a simulation with these settings and this seed (a fresh run, not
+    the attacked one)."""
+    from rangesse.config import Config
+    from rangesse.sim.simulation import Simulation
+
+    work.mkdir(parents=True, exist_ok=True)
+    sim = Simulation(Config(), dataclasses.replace(settings, seed=seed), folder=work)
+    sim.run(seconds)
+    speeds = [int(min(r.speed, 255)) for r in sim.reports]
+    sim.close()
+    return speeds
+
+
+def matched_prior(settings: Any, seconds: float, seed: int, work: Path) -> A2Prior:
+    speeds = simulated_speeds(settings, seconds, seed, work)
+    return A2Prior(
+        speed_quantiles=quantile_table(speeds),
+        prior_source=f"matched: {len(speeds)} report speeds of an independent simulation "
+        f"with the same settings, seed {seed}",
+        workload_shape=WORKLOAD_SHAPE,
+    )
+
+
+def mismatched_prior(seed: int) -> A2Prior:
+    data = generate(MISMATCHED_N, seed=seed, skew=MISMATCHED_SKEW, weights=MISMATCHED_WEIGHTS)
+    return A2Prior(
+        speed_quantiles=quantile_table(np.clip(data.speeds, 0, 255)),
+        prior_source=f"mismatched: Phase 1 generator, weights {MISMATCHED_WEIGHTS}, "
+        f"skew {MISMATCHED_SKEW}, seed {seed}",
+        workload_shape=WORKLOAD_SHAPE,
+    )

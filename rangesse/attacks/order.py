@@ -8,7 +8,8 @@ speed-sorted records (plus, under all_l2, dummies that carry a random rid of the
 - Spectral seriation (noise-tolerant): order the records by the Fiedler vector of the graph
   Laplacian of their co-occurrence matrix. The result is a total order, up to reflection.
   Records in separate connected components are ordered per component, components one after
-  another; records never fetched keep an arbitrary (rid) order at the end.
+  another; records never fetched (no evidence) go together, in an arbitrary (rid) order, in the
+  middle of the order, where they carry no orientation (SPEC-QUESTION 85).
 
 Results are kept at checkpoints of the number of queries observed (A §3, SPEC-QUESTION 78).
 """
@@ -108,9 +109,10 @@ def spectral_order(universe: Sequence[str], sets: Sequence[Collection[str]]) -> 
             )
         )
     placed = set(order)
-    order.extend(
-        i for i in sorted(range(len(universe)), key=lambda i: universe[i]) if i not in placed
-    )
+    # SPEC-QUESTION: 85  records with no evidence go in the middle, not at an end
+    unseen = [i for i in sorted(range(len(universe)), key=lambda i: universe[i]) if i not in placed]
+    middle = len(order) // 2
+    order[middle:middle] = unseen
     assert len(order) == len(universe) and set(touched) <= placed
     return [universe[i] for i in order]
 
@@ -124,9 +126,11 @@ class IndexOrder:
     sets: int  # non-empty fetch sets seen for it
     pq_applied: int
     pq_dropped: int
-    pq_frontier: list[str]
+    pq_frontier: list[str]  # neutral P-node layout: A1's PQ figure (SPEC-QUESTION 82)
     pq_structure: Any
     spectral: list[str]
+    hybrid: list[str]  # PQ constraints, free choices by spectral position (A2, A3)
+    touches: dict[str, int]  # rid -> number of this index's sets containing it
 
 
 @dataclass
@@ -173,6 +177,12 @@ def _snapshot(
             continue
         tree = trees.get(index_id) or PQTree(members)
         index_sets = sets.get(index_id, [])
+        spectral = spectral_order(members, index_sets)
+        position = {r: float(i) for i, r in enumerate(spectral)}
+        touches: dict[str, int] = {}
+        for s in index_sets:
+            for r in s:
+                touches[r] = touches.get(r, 0) + 1
         out.append(
             IndexOrder(
                 index_id=index_id,
@@ -182,7 +192,9 @@ def _snapshot(
                 pq_dropped=tree.rejected,
                 pq_frontier=tree.frontier(),
                 pq_structure=tree.structure(),
-                spectral=spectral_order(members, index_sets),
+                spectral=spectral,
+                hybrid=tree.frontier(position),
+                touches=touches,
             )
         )
     return out

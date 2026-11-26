@@ -493,3 +493,11 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     when its first child's mean spectral position is after its last child's. Without this the hybrid order
     would keep arbitrary Q-node orientations, which the spectral order already resolves.
     (`rangesse/attacks/pqtree.py` `frontier`)
+85. **[Open]** **Where seriation places records no query fetched (A §3, A §4).** A spectral order (and so the
+    hybrid order) has no evidence about a record that no fetch set contains. Appending such records at one end,
+    as AT-M1 did, puts them at an extreme: after orientation they took the top ranks, so quantile matching
+    gave slow records (e.g. 2 km/h, below the lowest band of the realistic workload) the highest speed
+    estimates and the speeding classification scored zero. *Reading for now:* records with no evidence go
+    together, in an arbitrary (rid) order, in the middle of the order, the no-information position, where
+    quantile matching gives them median-like estimates. A stated rule, not tuned on ground truth.
+    (`rangesse/attacks/order.py` `spectral_order`)

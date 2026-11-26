@@ -14,7 +14,8 @@ from rangesse.attacks import prior
 from rangesse.attacks.views import NotAnAdversaryView, load_cloud_view, load_rsu_view
 
 PACKAGE = Path(prior.__file__).parent
-SCORING_SIDE = {"score", "runner", "sampler"}  # may read ground truth; never imported by attacks
+# Scoring and harness side: may read ground truth or run simulations; never imported by attacks
+SCORING_SIDE = {"score", "runner", "sampler", "publicdata"}
 STDLIB_OK = {
     "__future__", "collections", "dataclasses", "itertools", "json", "math", "pathlib",
     "typing", "bisect", "functools", "heapq", "statistics", "re",
@@ -43,7 +44,7 @@ def imports_of(path: Path) -> set[str]:
 
 def test_attack_modules_import_only_views_prior_and_each_other() -> None:
     modules = attack_modules()
-    assert {p.stem for p in modules} >= {"views", "prior", "ownership", "pqtree", "order"}
+    assert {p.stem for p in modules} >= {"views", "prior", "ownership", "pqtree", "order", "values"}
     attack_names = {f"rangesse.attacks.{p.stem}" for p in modules}
     for path in modules:
         for name in imports_of(path):

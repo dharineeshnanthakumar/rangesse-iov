@@ -323,6 +323,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seconds", type=float, default=600.0, help="--phase2: run length")
     parser.add_argument("--vehicles", type=int, default=10, help="--phase2: fleet size")
     parser.add_argument("--grid", type=int, default=3, help="--phase2: RSU grid side")
+    parser.add_argument(
+        "--no-past-windows",
+        action="store_true",
+        help="--phase2: every query's window reaches the present (A1 upper bound)",
+    )
     args = parser.parse_args(argv)
     if args.phase2:
         from rangesse.sim.simulation import SimSettings
@@ -337,7 +342,14 @@ def main(argv: list[str] | None = None) -> int:
             else workload_from(args.workload, args.queries, args.seed + 1, p2cfg.m)
         )
         paths = run_phase2(
-            Path(args.out), p2cfg, settings, args.seconds, args.queries, args.seed, p2_workload
+            Path(args.out),
+            p2cfg,
+            settings,
+            args.seconds,
+            args.queries,
+            args.seed,
+            p2_workload,
+            past_windows=not args.no_past_windows,
         )
         for name, path in paths.items():
             print(f"{name}: {path}")
@@ -468,6 +480,7 @@ def run_phase2(
     queries: int,
     seed: int,
     workload: Workload | None = None,
+    past_windows: bool = True,
 ) -> dict[str, Path]:
     """Simulate vehicles driving through a grid (rangesse.sim), with location queries spread
     over the run, and export: OUT/adversary/cloud/ (the cloud's trace and view),
@@ -476,7 +489,11 @@ def run_phase2(
 
     Each query's speed range is the next query of ``workload`` (SPEC-QUESTION 68), or, with no
     workload, two uniform random values. Its point, radius, time and window are random either
-    way. The workload is named in the ground truth only, never in an adversary view."""
+    way. The workload is named in the ground truth only, never in an adversary view.
+
+    ``past_windows=False`` gives every query a window reaching the present (a workload option
+    for A1's "no past windows" upper bound, SPEC-QUESTION 83); the random draws are the same,
+    so the run differs from the default only in its windows."""
     if workload is not None:
         queries = len(workload.queries)
     from rangesse.sim.simulation import Simulation  # the simulation imports the PCS stack
@@ -513,6 +530,8 @@ def run_phase2(
             lo, hi = workload.queries[qi].lo, workload.queries[qi].hi
         now = sim.clock.ms()
         t2 = None if gen.random() < 0.5 else now - l_ms - int(gen.integers(1, 600_000))
+        if not past_windows:
+            t2 = None
         s = sim.query.select(lat, lon, r)
         sim.clock.t += 0.001  # the query's own instant, apart from the step's other calls
         start = rec._clock()
@@ -611,6 +630,7 @@ def run_phase2(
             "seconds": seconds,
             "queries": queries,
             "workload": "random_pairs" if workload is None else workload.name,
+            "past_windows": past_windows,
             "seed": seed,
             "vehicles": settings.vehicles,
             "grid": [settings.rows, settings.cols],

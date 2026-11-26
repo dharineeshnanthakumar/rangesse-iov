@@ -415,3 +415,51 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
   in region order. It draws every index_id and, in seeded test mode only, a child seed per build, in
   region order, so 1 and n workers give the same bytes (test). Without a seed, workers use the OS CSPRNG.
   (`rangesse/pcs/core.py` `_build_regions`, `rangesse/index.py` `run_build_job`)
+
+## Attack evaluation (spec `docs/ATTACKS.md` v0.1; "A §x")
+
+68. **[Resolved]** **The Phase 2 export has none of the A §8 query workloads.** `run_phase2` drew each query's
+    range as two uniform random integers, and its radius and t2 at random. *Resolution:* the export takes a
+    workload (uniform, fixed width R, realistic, from `rangesse/eval/workloads.py`) and a query count. The
+    workload label goes only into the run metadata and the ground truth, never into an adversary view.
+    (`rangesse/eval/trace_export.py`)
+69. **[Resolved]** **Ground truth has no rid-to-index map.** Scoring ownership (A §3 step 1), the true order of
+    an index, and A3's target sampler all need it. *Resolution:* ground truth lists each index's rids
+    (`indexes[].rids`). Scoring only; nothing changes in the adversary views. (`rangesse/eval/trace_export.py`)
+70. **[Resolved]** **A3's stated decision rule gives no advantage by construction (A §5).** Quantile matching
+    gives every index the prior's distribution over its ranks, so the estimated speeding share is always
+    the prior rate. *Resolution (rule replaced):* if a query the attacker identifies as a speeding query
+    (one at the high end of the recovered order) touched V's index and returned an empty response,
+    P = 0. Otherwise, estimate c, the speeding count in the index, from the high-end-anchored fetched sets;
+    let m = V's expected records in W (presence duration / the public report interval); then
+    P = 1 - C(n - c, m) / C(n, m). Guess "speeding" if P > 0.5, and report P as the score.
+71. **[Resolved]** **A3's area and window are undefined.** *Resolution:* the area is one RSU region; W is 5
+    minutes containing V's visit.
+72. **[Resolved]** **A6a's 2 x radius path does not fit the simulation.** Vehicles submit to the nearest RSU in
+    coverage, so an interior RSU sees submissions over about 500 m, not 600 m; and a session keeps polling
+    for acks until it leaves coverage. *Resolution:* neighbouring RSU positions are granted as recorded prior
+    knowledge, and ack requests, part of the RSU's own view, are used. The main A6a result uses the
+    serving-zone chord plus ack-request presence; the 600 m formula is reported as a "naive" variant.
+73. **[Resolved]** **Default route (A §8 says scoped; the config default is all).** *Resolution:* route = all is
+    the main setting; scoped is an A1-only variant.
+74. **[Resolved]** **"Up to reflection" for a PQ-tree.** Q-nodes reverse independently. *Resolution:* the main
+    tau-b uses the tree's frontier with the better global reflection; resolution counts the pairs whose
+    lowest common ancestor is a Q-node; tau-b over those pairs, with each Q-node oriented by ground truth,
+    is reported as an oracle upper bound.
+75. **[Resolved]** **A3's grid is too large.** *Resolution:* workloads realistic, uniform and fixed width 10;
+    both fetch policies; each simulation is reused across workloads and fetch policies (40 simulations).
+76. **[Resolved]** **Ownership after a build pass.** A build pass uploads every region's payloads, then every
+    region's dictionaries, in the same order. *Resolution:* the attacker pairs them in order (the code is
+    public) and uses the I2 entry count (which fixes n >= the payload count) to skip tombstone-only builds.
+77. **[Resolved]** **Where the matched prior comes from.** *Resolution:* from an independent simulation with the
+    same settings and another seed, never from the attacked run's ground truth; the mismatched prior uses
+    another highway/urban mix and skew. The prior object holds a quantile table.
+78. **[Resolved]** **Query counts.** *Resolution:* one 10,000-query run per seed; A1 and A2 are scored on its
+    first 10, 30, ..., 10,000 queries.
+79. **[Resolved]** **Expected weak spots.** Only highway segments produce speeds >= 100, so speeding is rare and
+    A3 balances targets only where the data allows; report times are quantised to the 1 s simulation step
+    with a 5 s interval, so A6c's rhythm signal has 5 phases. *Resolution:* reported, not tuned away.
+80. **[Resolved]** **Where attack results are summarised.** *Resolution:* `bench --summarize` reads
+    `results/attacks/` for the SUMMARY.md sections, and the charts go into `rangesse/eval/report.py`.
+81. **[Resolved]** **Branch base.** *Resolution:* `report` merged into `main` after its tests passed; `attacks`
+    branches from `main`, with docs/ATTACKS.md and the SPEC.md re-export as its first, docs-only commit.

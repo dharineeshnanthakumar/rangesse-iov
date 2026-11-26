@@ -130,6 +130,7 @@ class IndexOrder:
     pq_structure: Any
     spectral: list[str]
     hybrid: list[str]  # PQ constraints, free choices by spectral position (A2, A3)
+    hybrid_span: dict[str, tuple[int, int]]  # rid -> ranks it may take in ``hybrid``
     touches: dict[str, int]  # rid -> number of this index's sets containing it
 
 
@@ -179,6 +180,7 @@ def _snapshot(
         index_sets = sets.get(index_id, [])
         spectral = spectral_order(members, index_sets)
         position = {r: float(i) for i, r in enumerate(spectral)}
+        hybrid = tree.frontier(position)
         touches: dict[str, int] = {}
         for s in index_sets:
             for r in s:
@@ -193,7 +195,8 @@ def _snapshot(
                 pq_frontier=tree.frontier(),
                 pq_structure=tree.structure(),
                 spectral=spectral,
-                hybrid=tree.frontier(position),
+                hybrid=hybrid,
+                hybrid_span=tree.spans(hybrid),
                 touches=touches,
             )
         )

@@ -139,7 +139,8 @@ def test_a1_run_and_score(merged_export: Path) -> None:
     assert rows and all(r["baseline_tau"] == 0.0 for r in rows)
     last = rows[-1]
     assert last["indexes_touched"] > 0
-    assert 0.3 < last["tau_pq_touched"] <= 1.0  # uniform ranges reveal much of the order
+    assert 0.3 < last["tau_pq"] <= 1.0  # over touched records: uniform ranges reveal much
+    assert last["records_touched"] <= last["records"] and not math.isnan(last["tau_pq_all"])
     assert last["advantage_pq"] == last["tau_pq"]
 
 

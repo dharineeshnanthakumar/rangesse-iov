@@ -40,6 +40,9 @@ class A2Prior(Prior):
     speed_quantiles: tuple[float, ...]  # the prior's quantile at (j + 0.5) / len, j = 0, 1, ...
     prior_source: str  # where the distribution came from, in words (matched or mismatched)
     workload_shape: str  # e.g. "threshold queries for speeding are common"
+    # The workload's general shape as numbers (SPEC-QUESTION 86): for each speed value v, the
+    # expected share of queries whose range contains v, from the workload's definition
+    workload_touch_profile: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class A3Prior(Prior):
     index_ids: tuple[str, ...] | None  # worst case only: the indexes holding the area's records
     speed_quantiles: tuple[float, ...]
     workload_shape: str
+    workload_touch_profile: tuple[float, ...]
 
 
 @dataclass(frozen=True)

@@ -35,6 +35,22 @@ def quantile_table(speeds: Sequence[float] | np.ndarray, size: int = TABLE) -> t
     return tuple(float(v) for v in np.quantile(values, u))
 
 
+PROFILE_QUERIES = 20_000
+
+
+def touch_profile(workload: str, seed: int, m: int = 256) -> tuple[float, ...]:
+    """The workload's general shape as numbers (SPEC-QUESTION 86): for each speed value v, the
+    share of queries whose range contains v, over a fresh draw of the workload's own generator
+    (``uniform``, ``realistic`` or ``fixed:R``), never the attacked run's queries."""
+    from rangesse.eval.trace_export import workload_from
+
+    w = workload_from(workload, PROFILE_QUERIES, seed, m)
+    counts = np.zeros(m)
+    for q in w.queries:
+        counts[q.lo : q.hi + 1] += 1
+    return tuple(float(c) for c in counts / len(w.queries))
+
+
 def simulated_speeds(settings: Any, seconds: float, seed: int, work: Path) -> list[int]:
     """Report speeds from a simulation with these settings and this seed (a fresh run, not
     the attacked one)."""
@@ -49,21 +65,25 @@ def simulated_speeds(settings: Any, seconds: float, seed: int, work: Path) -> li
     return speeds
 
 
-def matched_prior(settings: Any, seconds: float, seed: int, work: Path) -> A2Prior:
+def matched_prior(
+    settings: Any, seconds: float, seed: int, work: Path, workload: str = "uniform"
+) -> A2Prior:
     speeds = simulated_speeds(settings, seconds, seed, work)
     return A2Prior(
         speed_quantiles=quantile_table(speeds),
         prior_source=f"matched: {len(speeds)} report speeds of an independent simulation "
         f"with the same settings, seed {seed}",
-        workload_shape=WORKLOAD_SHAPE,
+        workload_shape=f"{WORKLOAD_SHAPE}; workload {workload}",
+        workload_touch_profile=touch_profile(workload, seed),
     )
 
 
-def mismatched_prior(seed: int) -> A2Prior:
+def mismatched_prior(seed: int, workload: str = "uniform") -> A2Prior:
     data = generate(MISMATCHED_N, seed=seed, skew=MISMATCHED_SKEW, weights=MISMATCHED_WEIGHTS)
     return A2Prior(
         speed_quantiles=quantile_table(np.clip(data.speeds, 0, 255)),
         prior_source=f"mismatched: Phase 1 generator, weights {MISMATCHED_WEIGHTS}, "
         f"skew {MISMATCHED_SKEW}, seed {seed}",
-        workload_shape=WORKLOAD_SHAPE,
+        workload_shape=f"{WORKLOAD_SHAPE}; workload {workload}",
+        workload_touch_profile=touch_profile(workload, seed),
     )

@@ -493,7 +493,7 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     when its first child's mean spectral position is after its last child's. Without this the hybrid order
     would keep arbitrary Q-node orientations, which the spectral order already resolves.
     (`rangesse/attacks/pqtree.py` `frontier`)
-85. **[Open]** **Where seriation places records no query fetched (A §3, A §4).** A spectral order (and so the
+85. **[Resolved]** **Where seriation places records no query fetched (A §3, A §4).** A spectral order (and so the
     hybrid order) has no evidence about a record that no fetch set contains. Appending such records at one end,
     as AT-M1 did, puts them at an extreme: after orientation they took the top ranks, so quantile matching
     gave slow records (e.g. 2 km/h, below the lowest band of the realistic workload) the highest speed
@@ -501,3 +501,34 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     together, in an arbitrary (rid) order, in the middle of the order, the no-information position, where
     quantile matching gives them median-like estimates. A stated rule, not tuned on ground truth.
     (`rangesse/attacks/order.py` `spectral_order`)
+    *Resolution (refined):* a record no query fetched gets the prior median directly in A2, not an estimate
+    from a rank (the middle placement stays for A1's orders). A1 and A2 are scored over touched records,
+    those some query fetched, as the main figure, and over all records as a secondary one.
+    (`rangesse/attacks/values.py`, `rangesse/attacks/score.py`)
+86. **[Resolved]** **A2's estimator and orientation (A §4).** Plain quantile matching on a partly recovered order
+    spreads the prior's whole range over records whose ranks are uncertain, and the "more-touched end is the
+    high end" rule fails on the realistic workload, whose speed-limit bands cover the bulk of the records.
+    *Resolution:* the main estimator is interval-averaged quantile matching: each record's estimate is the
+    mean of the prior's quantiles over the ranks it may take, the span of its enclosing P-node block in the
+    hybrid order, or its single position where the tree fixes it. Plain quantile matching on the pure
+    spectral order is reported, and on the hybrid order as the "naive" variant. The main orientation rule
+    is workload fit: for each orientation, the expected touch count per record under the known workload
+    shape (granted as a per-speed touch profile, computed from a fresh draw of the workload's generator,
+    never the attacked run's queries) is compared with the observed touch counts by Spearman correlation,
+    and the better orientation is taken. "More touched = high end" stays as the naive rule; oracle agreement
+    is reported for both. (`rangesse/attacks/values.py`, `rangesse/attacks/pqtree.py` `spans`,
+    `rangesse/attacks/publicdata.py` `touch_profile`)
+87. **[Resolved]** **Speeding is too rare in the simulation for A3 (A §5) and A2's speeding metric.** About 0.5 to
+    1% of records are >= 100 km/h. *Resolution:* use a layout with enough highway rows that about 5 to 10%
+    of records are >= 100 km/h, stated in the metadata, picked from the speeding rate alone (never from
+    attack results); keep the current layout as a variant labelled "rare speeding". See #88.
+88. **[Open]** **No layout reaches 5 to 10% speeding records (#87).** Measured on the 3 x 3 grid, 30 vehicles,
+    1800 s, calibration seed 7001: one highway row 0.7%, two rows 1.4%, three (every row) 1.6% of records
+    >= 100 km/h. Reports are made every 5 s, so speeds are weighted by time: a jammed segment
+    (`segment_speed` puts a highway segment in congestion with probability 0.20 / 0.55 = 36%, at about
+    3 to 5 km/h since vehicles creep at MIN_MOVE_KMH) takes minutes and yields over a hundred reports, a
+    100 km/h segment three or four. Even an all-highway grid (rows and columns) would give about 3%.
+    Reaching 5 to 10% needs a change to the data, not the layout, for example a lower congestion weight on
+    highways or a speed generator parameter. *Reading for now:* nothing changed; A3 waits for a decision.
+    (`rangesse/datagen/speeds.py` `segment_speed`, `rangesse/sim/vehicles.py`)
+

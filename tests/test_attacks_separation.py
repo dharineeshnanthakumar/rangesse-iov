@@ -18,7 +18,7 @@ PACKAGE = Path(prior.__file__).parent
 SCORING_SIDE = {"score", "runner", "sampler", "publicdata"}
 STDLIB_OK = {
     "__future__", "collections", "dataclasses", "itertools", "json", "math", "pathlib",
-    "typing", "bisect", "functools", "heapq", "statistics", "re",
+    "typing", "bisect", "functools", "heapq", "statistics", "re", "warnings",
 }  # fmt: skip
 THIRD_PARTY_OK = {"numpy", "scipy"}
 
@@ -81,10 +81,11 @@ def test_scoring_is_never_imported_by_an_attack() -> None:
 # docs/ATTACKS.md §2 and the resolutions of SPEC-QUESTION 70 to 72: what each attack may know
 ALLOWED = {
     "A1": set(),
-    "A2": {"speed_quantiles", "prior_source", "workload_shape"},
+    "A2": {"speed_quantiles", "prior_source", "workload_shape", "workload_touch_profile"},
     "A3": {
         "area", "window_start_s", "window_end_s", "presence_s", "report_interval_s", "n_min",
         "k_min", "speeding_kmh", "index_ids", "speed_quantiles", "workload_shape",
+        "workload_touch_profile",
     },
     "A6": {"rsu_id", "lat", "lon", "coverage_m", "roads", "neighbours"},
 }  # fmt: skip
@@ -102,7 +103,12 @@ def test_prior_holds_only_allowed_fields(cls: type[prior.Prior]) -> None:
 
 
 def test_prior_metadata_lists_every_granted_field() -> None:
-    p = prior.A2Prior(speed_quantiles=(10.0, 50.0), prior_source="test", workload_shape="w")
+    p = prior.A2Prior(
+        speed_quantiles=(10.0, 50.0),
+        prior_source="test",
+        workload_shape="w",
+        workload_touch_profile=(0.5, 0.5),
+    )
     meta = p.to_metadata()
     assert meta["attack"] == "A2" and set(meta["granted"]) == ALLOWED["A2"]
 

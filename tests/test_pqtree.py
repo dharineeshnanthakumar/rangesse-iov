@@ -117,3 +117,20 @@ def test_large_interval_family_recovers_the_order(n: int) -> None:
         assert t.reduce(s)
     frontier = t.frontier()
     assert frontier in (hidden, hidden[::-1])
+
+
+def test_spans_of_free_and_fixed_leaves() -> None:
+    """SPEC-QUESTION 86: a leaf whose parent is a P-node may take any position in that P-node's
+    block; a leaf under a Q-node is fixed."""
+    t = PQTree(range(6))
+    for s in ({0, 1}, {1, 2}, {0, 1, 2, 3}):
+        assert t.reduce(s)
+    order = t.frontier()
+    spans = t.spans(order)
+    pos = {v: i for i, v in enumerate(order)}
+    for v in (0, 1, 2):  # the Q-node (0, 1, 2): fixed
+        assert spans[v] == (pos[v], pos[v])
+    # 3 sits in a P-node with the Q-node's block; 4 and 5 in the root P-node: anywhere
+    lo3, hi3 = spans[3]
+    assert (hi3 - lo3) == 3 and lo3 <= pos[3] <= hi3
+    assert spans[4] == spans[5] == (0, 5)

@@ -335,6 +335,29 @@ class PQTree:
                 stack.extend(reversed(kids))
         return out
 
+    def spans(self, order: list[Any]) -> dict[Any, tuple[int, int]]:
+        """For each leaf, the range of positions it may take in ``order`` (a frontier of this
+        tree) given the tree: the span of its enclosing P-node's leaves when its parent is a
+        P-node (whose children may be permuted freely), else its own position, which the tree
+        fixes (SPEC-QUESTION 86)."""
+        pos = {label: i for i, label in enumerate(order)}
+        block: dict[_Node, tuple[int, int]] = {}
+
+        def span(node: _Node) -> tuple[int, int]:
+            if node not in block:
+                if node.kind == "L":
+                    block[node] = (pos[node.label], pos[node.label])
+                else:
+                    parts = [span(c) for c in node.children]
+                    block[node] = (min(p[0] for p in parts), max(p[1] for p in parts))
+            return block[node]
+
+        out: dict[Any, tuple[int, int]] = {}
+        for label, leaf in self._leaf.items():
+            parent = leaf.parent
+            out[label] = span(parent) if parent is not None and parent.kind == "P" else span(leaf)
+        return out
+
     def structure(self) -> Any:
         """The tree as nested tuples: a leaf label, ("P", [...]) or ("Q", [...])."""
 

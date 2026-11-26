@@ -179,41 +179,57 @@ def queries_asked(truth: Truth) -> dict[int, int]:
 
 
 def score_a1(result: A1Result, truth: Truth) -> list[dict[str, Any]]:
-    """One row per checkpoint: tau-b (PQ frontier, spectral), resolution and oracle tau-b,
-    weighted by each index's true size, over the indexes alive at the checkpoint; and the
-    same over only the indexes some query touched. Baseline: a random order, tau-b 0."""
+    """One row per checkpoint, over the indexes alive at it, each weighted by its true size.
+
+    Main figures are over touched records, those some query fetched (SPEC-QUESTION 85): the
+    others carry no evidence. Figures over all records are secondary (``*_all``). Baseline: a
+    random order, tau-b 0."""
+    asked = queries_asked(truth)
     rows = []
     for q, orders in sorted(result.checkpoints.items()):
         per = []
         for o in orders:
             weight = len(truth.index_rids.get(o.index_id, ())) or o.records
-            resolution, oracle = pq_metrics(o.pq_structure, truth.speed)
+            touched_speed = {r: s for r, s in truth.speed.items() if o.touches.get(r)}
+            resolution, oracle = pq_metrics(o.pq_structure, touched_speed)
+            resolution_all, oracle_all = pq_metrics(o.pq_structure, truth.speed)
             per.append(
                 {
                     "w": weight,
-                    "touched": o.sets > 0,
-                    "pq": tau_b(o.pq_frontier, truth.speed),
-                    "sp": tau_b(o.spectral, truth.speed),
+                    "w_touched": sum(1 for r in o.pq_frontier if o.touches.get(r)),
+                    "pq": tau_b(o.pq_frontier, touched_speed),
+                    "sp": tau_b(o.spectral, touched_speed),
                     "res": resolution,
                     "oracle": oracle,
+                    "pq_all": tau_b(o.pq_frontier, truth.speed),
+                    "sp_all": tau_b(o.spectral, truth.speed),
+                    "res_all": resolution_all,
+                    "oracle_all": oracle_all,
                     "dropped": o.pq_dropped,
                     "applied": o.pq_applied,
+                    "sets": o.sets,
                 }
             )
-        touched = [p for p in per if p["touched"]]
         sets = sum(p["applied"] + p["dropped"] for p in per)
+
+        def weighted(key: str, weight: str = "w_touched", per: list[dict[str, Any]] = per) -> float:
+            return _weighted([(p[key], p[weight]) for p in per])
+
         row: dict[str, Any] = {
             "queries": q,
-            "queries_asked": queries_asked(truth).get(q - 1),
+            "queries_asked": asked.get(q - 1),
             "indexes": len(per),
-            "indexes_touched": len(touched),
+            "indexes_touched": sum(1 for p in per if p["sets"]),
             "records": sum(p["w"] for p in per),
-            "tau_pq": _weighted([(p["pq"], p["w"]) for p in per]),
-            "tau_spectral": _weighted([(p["sp"], p["w"]) for p in per]),
-            "resolution_pq": _weighted([(p["res"], p["w"]) for p in per]),
-            "tau_pq_fixed_oracle": _weighted([(p["oracle"], p["w"]) for p in per]),
-            "tau_pq_touched": _weighted([(p["pq"], p["w"]) for p in touched]),
-            "tau_spectral_touched": _weighted([(p["sp"], p["w"]) for p in touched]),
+            "records_touched": sum(p["w_touched"] for p in per),
+            "tau_pq": weighted("pq"),
+            "tau_spectral": weighted("sp"),
+            "resolution_pq": weighted("res"),
+            "tau_pq_fixed_oracle": weighted("oracle"),
+            "tau_pq_all": weighted("pq_all", "w"),
+            "tau_spectral_all": weighted("sp_all", "w"),
+            "resolution_pq_all": weighted("res_all", "w"),
+            "tau_pq_fixed_oracle_all": weighted("oracle_all", "w"),
             "sets": sets,
             "sets_dropped": sum(p["dropped"] for p in per),
             "baseline_tau": 0.0,
@@ -249,80 +265,85 @@ def _errors(pairs: Sequence[tuple[float, int]]) -> dict[str, float]:
 
 
 def score_a2(result: A2Result, truth: Truth, prior_name: str) -> list[dict[str, Any]]:
-    """Per checkpoint and orientation (oracle: the better reflection per index, chosen with
-    ground truth; heuristic: the attacker's guess) and scope (all: every index alive at the
-    checkpoint; touched: only indexes some query fetched from, since an untouched index's order
-    is arbitrary): error and speeding classification, the
-    no-leakage baseline (the prior median for every record; for speeding, guessing at the
-    prior rate, whose expected precision is the true speeding share and expected recall the
-    prior rate), and the advantage over it."""
+    """Per checkpoint, orientation and scope.
+
+    Orientation: ``oracle`` (the better reflection per index, chosen with ground truth),
+    ``workload_fit`` and ``naive_rule`` (the attacker's two rules, SPEC-QUESTION 87). Scope:
+    ``touched`` records, those some query fetched (main), and ``all`` records (secondary,
+    SPEC-QUESTION 85). Each row: error and speeding classification; the no-leakage baseline
+    (the prior median for every record; for speeding, guessing at the prior rate, whose
+    expected precision is the true speeding share and expected recall the prior rate); the
+    advantage over it; and, for a rule, how often it picks the oracle's orientation (over
+    indexes some query touched, weighted by their touched records)."""
     table = result.prior.speed_quantiles
     median = prior_median(table)
     rate = prior_speeding_rate(table)
     asked = queries_asked(truth)
+    rules = ("oracle", "workload_fit", "naive_rule")
     rows = []
-    for (q, estimates), scope in (
-        (item, s) for item in sorted(result.checkpoints.items()) for s in ("all", "touched")
-    ):
-        chosen: dict[str, list[tuple[float, int]]] = {"oracle": [], "heuristic": []}
-        truths: list[int] = []
-        agree = total = 0
-        for est in estimates:
-            if scope == "touched" and not est.sets:
+    for q, estimates in sorted(result.checkpoints.items()):
+        for scope in ("touched", "all"):
+            chosen: dict[str, list[tuple[float, int]]] = {r: [] for r in rules}
+            agree = {r: 0 for r in rules}
+            total = 0
+            truths: list[int] = []
+            for est in estimates:
+                keep = [
+                    i
+                    for i, r in enumerate(est.order)
+                    if r in truth.speed and (scope == "all" or est.touches.get(r))
+                ]
+                if not keep:
+                    continue
+                t_ = [truth.speed[est.order[i]] for i in keep]
+                fwd = [est.forward[i] for i in keep]
+                bwd = [est.backward[i] for i in keep]
+                mae_f = sum(abs(e - t) for e, t in zip(fwd, t_, strict=True)) / len(t_)
+                mae_b = sum(abs(e - t) for e, t in zip(bwd, t_, strict=True)) / len(t_)
+                reverse = {
+                    "oracle": mae_b < mae_f,
+                    "workload_fit": est.reverse_fit,
+                    "naive_rule": est.reverse_naive,
+                }
+                for rule in rules:
+                    chosen[rule] += list(zip(bwd if reverse[rule] else fwd, t_, strict=True))
+                    if est.sets and reverse[rule] == reverse["oracle"]:
+                        agree[rule] += len(keep)
+                if est.sets:
+                    total += len(keep)
+                truths += t_
+            if not truths:
                 continue
-            known = [
-                (e, truth.speed[r])
-                for r, e in zip(est.order, est.estimates, strict=True)
-                if r in truth.speed
-            ]
-            if not known:
-                continue
-            forward = known
-            backward = list(
-                zip([e for e, _ in reversed(known)], [t for _, t in known], strict=True)
-            )
-            mae_f = sum(abs(e - t) for e, t in forward) / len(forward)
-            mae_b = sum(abs(e - t) for e, t in backward) / len(backward)
-            oracle_reverse = mae_b < mae_f
-            chosen["oracle"] += backward if oracle_reverse else forward
-            chosen["heuristic"] += backward if est.reverse else forward
-            truths += [t for _, t in known]
-            if est.sets:
-                total += len(known)
-                agree += len(known) if est.reverse == oracle_reverse else 0
-        if not truths:
-            continue
-        base_pairs = [(median, t) for t in truths]
-        base = _errors(base_pairs)
-        true_share = sum(1 for t in truths if t >= SPEEDING_KMH) / len(truths)
-        for orientation, pairs in chosen.items():
-            err = _errors(pairs)
-            precision, recall = _classification(pairs)
-            row: dict[str, Any] = {
-                "queries": q,
-                "queries_asked": asked.get(q - 1),
-                "order": result.order_kind,
-                "prior": prior_name,
-                "orientation": orientation,
-                "scope": scope,
-                "records": len(pairs),
-                **err,
-                "precision": precision,
-                "recall": recall,
-                "true_speeding_share": true_share,
-                "baseline_mae": base["mae"],
-                "baseline_within_5": base["within_5"],
-                "baseline_within_10": base["within_10"],
-                "baseline_precision": true_share,
-                "baseline_recall": rate,
-                "heuristic_right": (agree / total if total else math.nan)
-                if orientation == "heuristic"
-                else math.nan,
-            }
-            row["advantage_mae"] = row["baseline_mae"] - row["mae"]
-            row["advantage_within_5"] = row["within_5"] - row["baseline_within_5"]
-            row["advantage_within_10"] = row["within_10"] - row["baseline_within_10"]
-            row["advantage_precision"] = row["precision"] - row["baseline_precision"]
-            row["advantage_recall"] = row["recall"] - row["baseline_recall"]
-            rows.append(row)
+            base = _errors([(median, t) for t in truths])
+            true_share = sum(1 for t in truths if t >= SPEEDING_KMH) / len(truths)
+            for rule, pairs in chosen.items():
+                err = _errors(pairs)
+                precision, recall = _classification(pairs)
+                row: dict[str, Any] = {
+                    "queries": q,
+                    "queries_asked": asked.get(q - 1),
+                    "estimator": result.estimator,
+                    "prior": prior_name,
+                    "orientation": rule,
+                    "scope": scope,
+                    "records": len(pairs),
+                    **err,
+                    "precision": precision,
+                    "recall": recall,
+                    "true_speeding_share": true_share,
+                    "baseline_mae": base["mae"],
+                    "baseline_within_5": base["within_5"],
+                    "baseline_within_10": base["within_10"],
+                    "baseline_precision": true_share,
+                    "baseline_recall": rate,
+                    "oracle_agreement": (agree[rule] / total if total else math.nan)
+                    if rule != "oracle"
+                    else math.nan,
+                }
+                row["advantage_mae"] = row["baseline_mae"] - row["mae"]
+                row["advantage_within_5"] = row["within_5"] - row["baseline_within_5"]
+                row["advantage_within_10"] = row["within_10"] - row["baseline_within_10"]
+                row["advantage_precision"] = row["precision"] - row["baseline_precision"]
+                row["advantage_recall"] = row["recall"] - row["baseline_recall"]
+                rows.append(row)
     return rows

@@ -691,3 +691,59 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     (`rangesse/crypto.py`, `rangesse/eval/trace_export.py`, `rangesse/sim/simulation.py`,
     `rangesse/rsu/state.py`, `rangesse/rsu/node.py`, `rangesse/attacks/runner.py`,
     `rangesse/attacks/cache.py`, `rangesse/attacks/order.py`)
+95. **[Open]** **A3's baseline predicts the wrong way round (A §5, #88, #91).** The baseline is
+    P = 1 - (1 - p)^m, with m = V's presence / report interval. It assumes that more records mean more
+    chances to speed. In the simulation it is the other way round: a fast vehicle crosses an area in
+    fewer reports.
+    - **Example** (main area, (1, 1), seed 1, urban roads): short visits (m < 23) are speeding in 138 of
+      236 cases; long ones in 60 of 175.
+    - **Effect:** the baseline scores 0.37–0.41 on targets that are 50% speeding, below the 0.5 of always
+      giving the same answer. The attack's hypergeometric score uses m the same way.
+    - **Options:**
+      - (a) a baseline that is constant per road type (guess the more common class);
+      - (b) one fitted on the public simulation, with P(speeding | road, m) taken from the calibration run;
+      - (c) leave as is, and report AUC as well as accuracy.
+    - *Reading for now:* none; A3 is withheld from RESULTS.md until decided (A3_DIAGNOSTIC.md).
+    (`rangesse/attacks/vehicle.py`, `rangesse/attacks/sampler.py`)
+96. **[Open]** **Confident negatives don't fit the default I1 mode (A §5, #89).** The rule needs "a speeding
+    query searched V's index and fetched nothing from it". With `i1_mode = "local"`, the default, the
+    client reads each index's C array and does not search an index with no records in range
+    (`index.py` `query_index`), so the cloud never sees a search come back empty.
+    - **Without past windows:** the rule can never fire. There are 0 confident negatives in all 180
+      no-past-windows rows of the `--full` run, so the error rate is undefined, not 0.
+    - **With past windows:** it fires when the matches fell outside the query's time window, which the
+      attacker cannot see. About 47% of those confident negatives are wrong.
+    - **What the cloud does see:** a speeding query that did *not* search an index the query had to
+      cover. But the cloud would need to know the query's regions and the index's time span to use
+      that, and it sees neither.
+    - **Options:**
+      - (a) define confident negatives only for `i1_mode = "remote"`, which searches every index (with a
+        random token when nothing matches, SPEC-QUESTION 21);
+      - (b) drop them under local mode;
+      - (c) restate the rule as "not searched", with the knowledge it needs added to A3Prior.
+    (`rangesse/attacks/vehicle.py` `_Evidence`)
+97. **[Open]** **Which indexes A3's worst case gives, and pooling over the area (A §5, #70, #71).** The
+    sampler gives the indexes that hold the area's W records *when the attacker decides*, at the last
+    query. By then those are large consolidated indexes. In sparse (1, 1), 1.2 indexes per target hold
+    about 505 records, against V's ~14. The query evidence on V's small level-0 index, gathered while it
+    existed, is never used. A3 then pools c and n over the whole area. Measured on cached traces (sparse
+    (1, 1), no past windows, seed 1; upper bounds over 5 seeds):
+
+    | attacker | accuracy | AUC |
+    |---|---|---|
+    | pipeline | 0.47 | 0.49 |
+    | with the true top-end records | 0.44 | 0.46 |
+    | with the true c (end indexes) | 0.50 | 0.53 |
+    | with the true c, indexes ever holding the area's W records (24 per target) | 0.57 | 0.65 |
+    | upper bound: knows V's indexes and each query's range and result | 0.86 | 0.93 |
+    | upper bound: knows V's records too | 0.92 | 0.98 |
+
+    So the leakage is there. The loss is in the index set and in pooling over the area, not in A1's
+    orientation (the true top-end records don't help).
+    - **Options:**
+      - (a) give the indexes that held the area's W records at any time up to the decision, and score
+        each index's own evidence rather than pooling;
+      - (b) also decide per index, using the index's creation time against V's presence (public to the
+        cloud);
+      - (c) keep the end-of-run reading and report the upper bound beside it.
+    (`rangesse/attacks/sampler.py` `sample_targets`, `rangesse/attacks/vehicle.py` `run_a3`)

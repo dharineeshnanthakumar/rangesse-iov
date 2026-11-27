@@ -94,6 +94,16 @@ Setup:
 
 ## A3: per-vehicle speeding inference (cloud), by (n_min, k_min) × area type
 
+> **Withheld, not for reporting** (2026-11-27 diagnostic, `A3_DIAGNOSTIC.md`; QUESTIONS.md #95–#97):
+> - **Baseline:** it predicts backwards in this simulation, because fast vehicles leave fewer records.
+> - **Confident negatives:** they cannot occur under the default `i1_mode = "local"` without past
+>   windows, and they are wrong about half the time with past windows.
+> - **Upper bound:** an attacker using the same leakage reaches 0.86 accuracy in sparse (1, 1). The
+>   pipeline gets 0.43, because it is given end-of-run consolidated indexes and pools over the area.
+>
+> The table below is the run's output as it stands, kept for the record. The indexing columns are
+> unaffected.
+
 Setup:
 - **Targets:** speeding means over the road's posted limit. Workload `realistic_limits`, fetch `all_l2`, main variant, all targets, about 50% speeding by construction.
 - **Baseline:** the prior-only guess.
@@ -146,6 +156,6 @@ Accuracy of picking the right next session, against picking at random among the 
 
 ## What surprised me
 
-1. **A3 gains about +0.07 accuracy over the baseline in every setting, whatever (n_min, k_min) is.** That includes sparse (1, 1), where the median index holds one vehicle.
-2. **A3's confident negatives are wrong about 47% of the time when half the targets speed.** That is coin-flip quality, so that decision rule needs recalibrating.
+1. **A3's flat +0.07 and its coin-flip confident negatives were symptoms, not results.** See the A3 note above and `A3_DIAGNOSTIC.md`.
+2. **A1's top end is truly the fastest record in only 7 of 54 orders** on the realistic workload (main area, (1, 1)). This matches τ-b ≈ 0.3 there.
 3. **`all_l2` dummies hurt A1 only on some workloads.** They cut τ-b-PQ by 0.2–0.3 on uniform, fixed:50 and realistic workloads, but not on fixed:1/5/10. With them, A2 on uniform queries does worse than guessing the median (−3.6 km/h).

@@ -21,8 +21,10 @@ import argparse
 import bisect
 import dataclasses
 import json
+import os
 import shutil
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -531,15 +533,39 @@ def run_phase2(
         if workload is not None:
             queries = len(workload.queries)
         streams = [Stream("", workload, None, past_windows)]
-    single = len(streams) == 1 and streams[0].name == ""
+    out.mkdir(parents=True, exist_ok=True)
+    work = scratch_dir()
+    try:
+        return _run_phase2(out, work, cfg, settings, seconds, queries, seed, streams)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def scratch_dir() -> Path:
+    """A fresh folder for a simulation's SQLite files and raw traces: on tmpfs (/dev/shm)
+    where there is one, so that the RSU and PCS stores' per-commit fsyncs cost nothing. The
+    files are scratch, removed after the export; nothing in them is kept."""
+    shm = Path("/dev/shm")  # noqa: S108 - mkdtemp below makes a private (0700), unique folder
+    base = shm if shm.is_dir() and os.access(shm, os.W_OK) else None
+    return Path(tempfile.mkdtemp(prefix="rangesse-sim-", dir=base))
+
+
+def _run_phase2(
+    out: Path,
+    work: Path,
+    cfg: Config,
+    settings: Any,
+    seconds: float,
+    queries: int,
+    seed: int,
+    streams: Sequence[Stream],
+) -> dict[str, Path]:
     from rangesse.crypto import MasterKeys
     from rangesse.pcs.core import PCS
     from rangesse.pcs.query import LocationQuery
     from rangesse.sim.simulation import Simulation  # the simulation imports the PCS stack
 
-    out.mkdir(parents=True, exist_ok=True)
-    work = out / "work"
-    work.mkdir(parents=True, exist_ok=True)
+    single = len(streams) == 1 and streams[0].name == ""
     trace_path = work / "cs_trace.jsonl"
     trace_path.unlink(missing_ok=True)
     holder: dict[str, Any] = {}
@@ -662,13 +688,21 @@ def run_phase2(
             )
         )
     sim.close()
-    shutil.rmtree(work, ignore_errors=True)
     return paths
 
 
-def _inside(t: float, spans: Sequence[tuple[float, float]]) -> bool:
-    i = bisect.bisect_right([s for s, _ in spans], t) - 1
-    return i >= 0 and t <= spans[i][1]
+class Spans:
+    """Time spans sorted by start, with their starts listed once, so that each lookup is a
+    binary search (the old per-call list made a stream's export quadratic)."""
+
+    def __init__(self, spans: Sequence[tuple[float, float]]) -> None:
+        self.spans = list(spans)
+        self.starts = [s for s, _ in self.spans]
+
+    def inside(self, t: float) -> bool:
+        """Whether t falls in the last span starting at or before it."""
+        i = bisect.bisect_right(self.starts, t) - 1
+        return i >= 0 and t <= self.spans[i][1]
 
 
 def _export_stream(
@@ -694,7 +728,8 @@ def _export_stream(
     cloud_dir = base / "adversary" / "cloud"
     cloud_dir.mkdir(parents=True, exist_ok=True)
     (base / "ground_truth").mkdir(parents=True, exist_ok=True)
-    trace = [r for r in cloud_trace if not _inside(r["time"], others)]
+    skip = Spans(others)
+    trace = [r for r in cloud_trace if not skip.inside(r["time"])]
     (cloud_dir / "cs_trace.jsonl").write_text(
         "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in trace)
     )
@@ -710,7 +745,7 @@ def _export_stream(
     for site in sim.layout.rsus:
         rsu_dir = base / "adversary" / f"rsu_{site.rsu_id}"
         rsu_dir.mkdir(parents=True, exist_ok=True)
-        rtrace = [r for r in rsu_traces[site.rsu_id] if not _inside(r["time"], others)]
+        rtrace = [r for r in rsu_traces[site.rsu_id] if not skip.inside(r["time"])]
         (rsu_dir / "rsu_trace.jsonl").write_text(
             "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rtrace)
         )

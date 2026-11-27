@@ -218,3 +218,50 @@ def test_phase2_export_with_a_workload(tmp_path: Path) -> None:
     for path in (tmp_path / "adversary").rglob("*"):
         if path.is_file():
             assert "fixed_width" not in path.read_text(), path
+
+
+def _old_inside(t: float, spans: list[tuple[float, float]]) -> bool:
+    """The export's span test before it was built once (kept here as the reference)."""
+    import bisect
+
+    i = bisect.bisect_right([s for s, _ in spans], t) - 1
+    return i >= 0 and t <= spans[i][1]
+
+
+def test_spans_built_once_match_the_old_test() -> None:
+    """Spans.inside gives exactly what the old per-call version gave, so the export filters the
+    same trace records (identical output)."""
+    import random
+
+    rng = random.Random(7)
+    for _ in range(200):
+        starts = sorted(rng.uniform(0, 100) for _ in range(rng.randrange(0, 30)))
+        # disjoint segments, as queries make them, and some overlapping or zero-length ones
+        spans = sorted((s, s + rng.choice([0.0, 0.001, rng.uniform(0, 5)])) for s in starts)
+        times = [rng.uniform(-5, 110) for _ in range(100)]
+        times += [s for s, _ in spans] + [e for _, e in spans] + [e + 1e-9 for _, e in spans]
+        built = trace_export.Spans(spans)
+        assert [built.inside(t) for t in times] == [_old_inside(t, spans) for t in times]
+    records = [{"time": float(t)} for t in range(50)]
+    spans = [(3.0, 3.0), (10.0, 12.5), (40.0, 49.0)]
+    built = trace_export.Spans(spans)
+    assert [r for r in records if not built.inside(r["time"])] == [
+        r for r in records if not _old_inside(r["time"], spans)
+    ]
+
+
+def test_scratch_on_tmpfs_and_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[Path] = []
+    original = trace_export.scratch_dir
+
+    def spy() -> Path:
+        made.append(original())
+        return made[-1]
+
+    monkeypatch.setattr(trace_export, "scratch_dir", spy)
+    cfg = Config(n_min=4, k_min=2, b_max=32)
+    trace_export.run_phase2(tmp_path, cfg, SimSettings(rows=2, cols=2, vehicles=4), 60.0, 3, 1)
+    assert len(made) == 1 and not made[0].exists()  # removed after the export
+    if Path("/dev/shm").is_dir():
+        assert made[0].parent == Path("/dev/shm")
+    assert (tmp_path / "ground_truth" / "ground_truth.json").exists()

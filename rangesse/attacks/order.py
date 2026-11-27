@@ -12,11 +12,17 @@ speed-sorted records (plus, under all_l2, dummies that carry a random rid of the
   middle of the order, where they carry no orientation (SPEC-QUESTION 85).
 
 Results are kept at checkpoints of the number of queries observed (A §3, SPEC-QUESTION 78).
+
+Time cap (optional): an index whose PQ-tree reductions have taken more than ``time_cap_s`` in
+all stops being reduced; its later sets still count for the spectral order and the touches.
+The capped indexes, when and after how long, are part of the result, and the runner reports
+them with the cap.
 """
 
 from __future__ import annotations
 
 import itertools
+import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -132,6 +138,7 @@ class IndexOrder:
     hybrid: list[str]  # PQ constraints, free choices by spectral position (A2, A3)
     hybrid_span: dict[str, tuple[int, int]]  # rid -> ranks it may take in ``hybrid``
     touches: dict[str, int]  # rid -> number of this index's sets containing it
+    pq_capped: bool = False  # the PQ-tree stopped at the time cap (later sets not applied)
 
 
 @dataclass
@@ -140,27 +147,46 @@ class A1Result:
     ownership: Ownership
     queries_seen: int
     checkpoints: dict[int, list[IndexOrder]] = field(default_factory=dict)
+    time_cap_s: float | None = None
+    # index_id -> {"at_query": queries seen when it was capped, "pq_seconds": time spent}
+    capped: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 # SPEC-QUESTION: 83  under live_only, a query with a past window fetches a non-interval set
-def run_a1(view: CloudView, prior: A1Prior, checkpoints: Sequence[int] = CHECKPOINTS) -> A1Result:
+def run_a1(
+    view: CloudView,
+    prior: A1Prior,
+    checkpoints: Sequence[int] = CHECKPOINTS,
+    time_cap_s: float | None = None,
+) -> A1Result:
     """Rebuild each index's order from the queries, keeping the result for every index alive
-    at each checkpoint (the q-th query the cloud saw)."""
+    at each checkpoint (the q-th query the cloud saw). ``time_cap_s``: see the module."""
     own = attribute(view)
     universe = {i: sorted(rids) for i, rids in own.owner.items()}
     trees: dict[str, PQTree] = {}
     sets: dict[str, list[frozenset[str]]] = {}
-    result = A1Result(prior, own, len(view.queries))
+    spent: dict[str, float] = {}
+    result = A1Result(prior, own, len(view.queries), time_cap_s=time_cap_s)
     wanted = sorted(set(checkpoints))
     for q in view.queries:
+        seen = q.number + 1
         for index_id, part in split_fetch(q.fetched_rids, q.index_ids, own).items():
             if index_id not in trees:
                 trees[index_id] = PQTree(universe.get(index_id, []))
-            trees[index_id].reduce(part)
+            if index_id not in result.capped:
+                started = time.perf_counter()
+                trees[index_id].reduce(part)
+                spent[index_id] = spent.get(index_id, 0.0) + time.perf_counter() - started
+                if time_cap_s is not None and spent[index_id] > time_cap_s:
+                    result.capped[index_id] = {
+                        "at_query": float(seen),
+                        "pq_seconds": spent[index_id],
+                    }
             sets.setdefault(index_id, []).append(part)
-        seen = q.number + 1
         if seen in wanted:
-            result.checkpoints[seen] = _snapshot(own, universe, trees, sets, q.time)
+            result.checkpoints[seen] = _snapshot(
+                own, universe, trees, sets, q.time, set(result.capped)
+            )
     return result
 
 
@@ -170,6 +196,7 @@ def _snapshot(
     trees: dict[str, PQTree],
     sets: dict[str, list[frozenset[str]]],
     t: float,
+    capped: Collection[str] = (),
 ) -> list[IndexOrder]:
     out = []
     for index_id in own.alive(t):
@@ -198,6 +225,7 @@ def _snapshot(
                 hybrid=hybrid,
                 hybrid_span=tree.spans(hybrid),
                 touches=touches,
+                pq_capped=index_id in capped,
             )
         )
     return out

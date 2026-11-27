@@ -18,7 +18,7 @@ PACKAGE = Path(prior.__file__).parent
 SCORING_SIDE = {"score", "runner", "sampler", "publicdata", "cache"}
 STDLIB_OK = {
     "__future__", "collections", "dataclasses", "itertools", "json", "math", "pathlib",
-    "typing", "bisect", "functools", "heapq", "statistics", "re", "warnings", "gzip",
+    "typing", "bisect", "functools", "heapq", "statistics", "re", "warnings", "gzip", "time",
 }  # fmt: skip
 THIRD_PARTY_OK = {"numpy", "scipy"}
 

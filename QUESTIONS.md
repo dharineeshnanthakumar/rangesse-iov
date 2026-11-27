@@ -605,6 +605,9 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     store) and windows. Each stream is exported on its own, and its cloud and RSU views leave out every
     other stream's query segments, so each view is what the cloud and RSUs would see had only that stream
     been asked. (`rangesse/eval/trace_export.py` `Stream`, `run_phase2`)
+    *Update (#94):* queries no longer move the simulation clock. Each (PCS, stream) query gets its own
+    instant inside the simulation step, and the clock is then put back. Before, each stream's query
+    advanced the clock by 2 ms for good, so a run with more streams drifted.
 93. **[Open]** **What "sparse" means in practice (#88).** With 2 vehicles in the whole simulation, k_min >= 3 can
     never be met: no index is ever built, nothing reaches the cloud, and A3 falls back to its baseline (the
     rule protects by withholding the data for ever). A sparse area must see different vehicles over time
@@ -612,3 +615,70 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     with 6 vehicles and Delta = 10 s. Measured over one hour: more than 2 vehicles present in 0.5% of
     occupied region-seconds (never more than 3), and at (16, 3) indexes are built (median 3 vehicles per
     index). The runs report this occupancy so the deviation from "at most 2" is visible.
+94. **[Resolved]** **Faster attack runs and a leakage-only trace mode.** Proposed after the AT-M4 timing
+    pilot and accepted on 2026-11-27, with A1/A2 on 3 seeds.
+    - **Export.** The export's span lookup is built once. It was quadratic and took 82% of an A1/A2 run.
+    - **Scratch on tmpfs.** The simulation's SQLite files and raw traces go to tmpfs, which removes the
+      RSU and PCS fsync cost.
+    - **Trace cache.** Traces are cached under `results/attacks/traces/<key>/`, gzipped, with a
+      manifest. The key covers the scenario and the generating source code.
+    - **Shared A3 run.** One simulation per (area type, seed) feeds a PCS per (n_min, k_min). The PCS
+      instances must agree on every envelope's ack status, which is checked.
+    - **A6c reuse.** A6c's 60-vehicle fleet reads the A3 main run.
+    - **Process pool.** Four worker processes.
+    - **A1 time cap.** A per-index cap on A1's PQ-tree reductions (120 s). The capped indexes and the
+      cap are reported.
+    - **Intervals.** 95% intervals are Student t over seeds. 1.96 standard errors understates the
+      interval with 3 or 5 seeds.
+    - **A1/A2 checkpoints.** A1/A2 also score at 5k and 15k queries and at each stream's last visible
+      query.
+    - **Sparse areas.** Runs are 25,000 s. At (64, 5) and (256, 10) they are reported as "too few
+      indexes" and not attacked; their indexing delays and unindexed records are reported instead
+      (`A3_indexing`).
+
+    **Leakage-only mode, as implemented:**
+    - **Where the swap happens.** The stand-ins replace HPKE, Ed25519 and AES-GCM inside `crypto.py`.
+      They are not a codec passed to the call sites. Every caller is unchanged, so the scheme runs its
+      own code paths and makes the same random draws; only the primitives' insides change.
+    - **Sizes and failures.** A stand-in ciphertext is the plaintext plus a 16-byte BLAKE2b tag keyed
+      with its key, so sizes are the same. A wrong key, nonce or AD still fails to open. HPKE's
+      encapsulation is random, as in the real primitive.
+    - **What stays real.** HMAC, HKDF and SHA-256 stay real, so tokens and labels are the real ones.
+      The one-off validation of each vehicle's key at registration also stays real.
+    - **Where it is used.** Only `run_phase2(mode="leakage_only")` switches the stand-ins on. A test
+      checks that no other module does. `--full` uses this mode; every other path, `--quick` included,
+      uses the real primitives.
+
+    **Reproducibility changes (test mode, needed for exact comparisons):**
+    - **Seeded RSUs.** With an `rng_seed`, the RSUs are seeded. fetch_unsent shuffles are seeded by
+      (seed, RSU, simulated instant).
+    - **Arrival order.** The RSU lists held envelopes in arrival order, not digest order. It shuffles
+      every list it sends, so only the starting order changes, and that order no longer depends on
+      HPKE's random keys. This changes RSU code (`rangesse/rsu/state.py`, with a column added to old
+      state files).
+    - **One index at a time.** The export runs each query's index searches one at a time, so their
+      order in the trace is reproducible.
+
+    **Equivalence tests** (`tests/test_trace_equivalence.py`). Every field of every view, raw trace and
+    ground truth is compared, with opaque values (rids, index ids, tokens, labels, digests, sessions,
+    flush ids) up to one consistent renaming:
+    - leakage-only against real, for 3 seeds x 2 area types, in one run with four streams: both fetch
+      policies, no past windows, and two workloads;
+    - the shared run against four separate runs;
+    - two seeded runs of the same scenario against each other.
+
+    Further tests check that a leakage-only run makes no AES-GCM, HPKE or Ed25519 call, that the
+    stand-ins keep their failure cases, and that the comparison finds real differences.
+
+    **Mutation checks.** 20 mutants of the stand-ins, the mode switch, the fan-out check, the slots,
+    the RSU order, the sequential searches, the cache key, the skip rule, the indexing count, the A6c
+    reuse, the cap and the intervals. All are caught except two:
+    - **Stand-in HPKE encapsulation all zeros.** Equivalent: an envelope's copies still differ in
+      rsu_id and k_ack, so digests stay unique.
+    - **Fetch shuffle seeded without the instant.** Silent at first; now caught by an added test.
+
+    Mutating the shared code paths cannot be caught by the leakage/real comparison, because both modes
+    run them. That is the point of sharing them.
+    (`rangesse/crypto.py`, `rangesse/eval/trace_export.py`, `rangesse/sim/simulation.py`,
+    `rangesse/rsu/state.py`, `rangesse/rsu/node.py`, `rangesse/attacks/runner.py`,
+    `rangesse/attacks/cache.py`, `rangesse/attacks/order.py`)

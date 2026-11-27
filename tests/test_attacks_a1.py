@@ -163,3 +163,26 @@ def test_pq_metrics() -> None:
     # Orientation per Q-node: a reversed inner Q still scores as fully concordant
     _, inner = score.pq_metrics(("Q", ["a", ("Q", ["d", "c", "b"])]), speed)
     assert inner == pytest.approx(1.0)
+
+
+def test_time_cap_stops_reductions_and_is_reported() -> None:
+    """With a cap of 0 s every index stops after its first reduction; the result lists the
+    capped indexes, and later sets still count (sets, touches) but are not applied."""
+    rids = ("r0", "r1", "r2", "r3", "r4", "r5")
+    events = (
+        ev(1, "put_payloads", rids=rids),
+        ev(2, "put_dict", "X", count=i2_entry_count(6, 2)),
+    )
+    fetches = (("r0", "r1", "r2"), ("r1", "r2", "r3"), ("r3", "r4"))
+    queries = tuple(Query(i, 10.0 + i, ("X",), (), f, ()) for i, f in enumerate(fetches))
+    view = CloudView({"x": 2}, queries, events)
+    free = run_a1(view, A1Prior(), (3,))
+    capped = run_a1(view, A1Prior(), (3,), time_cap_s=0.0)
+    assert free.capped == {} and free.time_cap_s is None
+    assert set(capped.capped) == {"X"} and capped.capped["X"]["at_query"] == 1.0
+    assert capped.time_cap_s == 0.0
+    (o,) = capped.checkpoints[3]
+    (f,) = free.checkpoints[3]
+    assert o.pq_capped and not f.pq_capped
+    assert o.pq_applied == 1 and f.pq_applied == 3
+    assert o.sets == f.sets == 3 and o.touches == f.touches

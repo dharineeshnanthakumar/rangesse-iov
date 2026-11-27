@@ -5,14 +5,25 @@ PRF = HMAC-SHA256, KDF = HKDF-SHA256, AEAD = AES-256-GCM, and for Phase 2
 HPKE (RFC 9180, base mode, DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 / AES-256-GCM),
 Ed25519 and SHA-256. HPKE is the library's own implementation; nothing here
 re-implements the KEM or the key schedule (P2 §12).
+
+Leakage-only trace mode (SPEC-QUESTION 94), for generating attack traces only: inside a
+``leakage_only()`` block, HPKE, Ed25519 and AES-GCM are replaced by plaintext stand-ins of the
+same sizes. A stand-in "ciphertext" is the plaintext followed by a BLAKE2b tag keyed with the
+key it was "encrypted" under, so a wrong key, nonce or associated data still fails to open, as
+it would for the real primitive; HPKE's 32-byte encapsulation is random, as the real one is.
+HMAC, HKDF, SHA-256 and every random draw are unchanged, and so is every caller: the scheme
+runs the same code paths and makes the same random draws, and only the primitives' insides
+change. Nothing about the result is secret. The default, everywhere, is the real primitives.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import random
 import secrets
-from collections.abc import MutableSequence
+from collections.abc import Iterator, MutableSequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import NamedTuple, TypeVar
 
@@ -109,6 +120,37 @@ class Rng:
 SYSTEM_RNG = Rng()
 
 
+# --- Leakage-only trace mode (SPEC-QUESTION 94) -------------------------------
+
+_PLAINTEXT = False  # set only by leakage_only()
+
+
+@contextmanager
+def leakage_only() -> Iterator[None]:
+    """Within this block (in this process), HPKE, Ed25519 and AES-GCM are plaintext stand-ins
+    of the same sizes (see the module docstring). Only the attack-trace generator uses it."""
+    global _PLAINTEXT
+    previous = _PLAINTEXT
+    _PLAINTEXT = True
+    try:
+        yield
+    finally:
+        _PLAINTEXT = previous
+
+
+def in_leakage_only() -> bool:
+    return _PLAINTEXT
+
+
+def _stand_in_tag(key: bytes, *parts: bytes) -> bytes:
+    """16 bytes binding the parts to the key (the stand-ins' integrity check, not secrecy)."""
+    h = hashlib.blake2b(key=key[:64], digest_size=TAG_LEN)
+    for part in parts:
+        h.update(len(part).to_bytes(4, "big"))
+        h.update(part)
+    return h.digest()
+
+
 # --- Primitives ---------------------------------------------------------------
 
 
@@ -137,12 +179,19 @@ def aead_encrypt(key: bytes, nonce: bytes, plaintext: bytes, ad: bytes) -> bytes
     """AES-256-GCM; returns ciphertext || tag."""
     if len(key) != KEY_LEN or len(nonce) != NONCE_LEN:
         raise ValueError("bad key or nonce length")
+    if _PLAINTEXT:
+        return plaintext + _stand_in_tag(key, nonce, ad, plaintext)
     return AESGCM(key).encrypt(nonce, plaintext, ad)
 
 
 def aead_decrypt(key: bytes, nonce: bytes, ct_tag: bytes, ad: bytes) -> bytes:
     if len(key) != KEY_LEN or len(nonce) != NONCE_LEN:
         raise ValueError("bad key or nonce length")
+    if _PLAINTEXT:
+        body, tag = ct_tag[:-TAG_LEN], ct_tag[-TAG_LEN:]
+        if len(ct_tag) < TAG_LEN or tag != _stand_in_tag(key, nonce, ad, body):
+            raise IntegrityError("AEAD authentication failed")
+        return body
     try:
         return AESGCM(key).decrypt(nonce, ct_tag, ad)
     except InvalidTag as exc:
@@ -174,6 +223,7 @@ class HpkePrivateKey:
         if len(raw) != HPKE_PRIVATE_KEY_LEN:
             raise ValueError("HPKE private key must be 32 bytes")
         self._key = X25519PrivateKey.from_private_bytes(raw)
+        self._public: bytes | None = None
 
     def __repr__(self) -> str:
         return "HpkePrivateKey(<redacted>)"
@@ -186,7 +236,9 @@ class HpkePrivateKey:
         return self._key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
 
     def public_bytes(self) -> bytes:
-        return _raw_public(self._key.public_key())
+        if self._public is None:
+            self._public = _raw_public(self._key.public_key())
+        return self._public
 
 
 def _raw_public(key: X25519PublicKey | Ed25519PublicKey) -> bytes:
@@ -200,10 +252,20 @@ def hpke_seal(public_key: bytes, plaintext: bytes, info: bytes) -> bytes:
     """
     if len(public_key) != HPKE_PUBLIC_KEY_LEN:
         raise ValueError("HPKE public key must be 32 bytes")
+    if _PLAINTEXT:  # a random "encapsulation", as HPKE's ephemeral key is
+        enc = os.urandom(HPKE_ENC_LEN)
+        return enc + plaintext + _stand_in_tag(public_key, enc, info, plaintext)
     return _HPKE_SUITE.encrypt(plaintext, X25519PublicKey.from_public_bytes(public_key), info)
 
 
 def hpke_open(private_key: HpkePrivateKey, sealed: bytes, info: bytes) -> bytes:
+    if _PLAINTEXT:
+        enc, body = sealed[:HPKE_ENC_LEN], sealed[HPKE_ENC_LEN:-TAG_LEN]
+        tag = sealed[-TAG_LEN:]
+        expected = _stand_in_tag(private_key.public_bytes(), enc, info, body)
+        if len(sealed) < HPKE_ENC_LEN + TAG_LEN or tag != expected:
+            raise HpkeOpenError("HPKE open failed")
+        return body
     try:
         return _HPKE_SUITE.decrypt(sealed, private_key._key, info)
     except Exception as exc:  # the binding raises different types for short input and bad tags
@@ -223,6 +285,7 @@ class SigningKey:
         if len(raw) != 32:
             raise ValueError("Ed25519 private key must be 32 bytes")
         self._key = Ed25519PrivateKey.from_private_bytes(raw)
+        self._public: bytes | None = None
 
     def __repr__(self) -> str:
         return "SigningKey(<redacted>)"
@@ -232,9 +295,13 @@ class SigningKey:
         return cls(rng.randbytes(32))
 
     def public_bytes(self) -> bytes:
-        return _raw_public(self._key.public_key())
+        if self._public is None:
+            self._public = _raw_public(self._key.public_key())
+        return self._public
 
     def sign(self, message: bytes) -> bytes:
+        if _PLAINTEXT:
+            return _stand_in_tag(self.public_bytes(), message) * 4  # 64 bytes
         return self._key.sign(message)
 
 
@@ -248,6 +315,8 @@ def check_ed25519_public_key(public_key: bytes) -> None:
 def ed25519_verify(public_key: bytes, signature: bytes, message: bytes) -> bool:
     if len(public_key) != ED25519_PUBLIC_KEY_LEN or len(signature) != ED25519_SIGNATURE_LEN:
         return False
+    if _PLAINTEXT:
+        return signature == _stand_in_tag(public_key, message) * 4
     try:
         Ed25519PublicKey.from_public_bytes(public_key).verify(signature, message)
     except (InvalidSignature, ValueError):

@@ -38,10 +38,11 @@ def quick(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def test_quick_writes_every_attack(quick: Path) -> None:
     for name in ("A1", "A1_ownership", "A2", "A3", "A3_balance", "A3_vehicles_per_index",
-                 "A6a", "A6b", "A6c"):  # fmt: skip
+                 "A3_indexing", "A6a", "A6b", "A6c"):  # fmt: skip
         assert (quick / f"{name}.csv").exists() and (quick / f"{name}_summary.csv").exists()
         meta = json.loads((quick / f"{name}.json").read_text())
         assert meta["profile"] == "quick" and meta["seeds"] == [1, 2]
+        assert meta["trace_mode"] == "real" and meta["workers"] == 2
         assert "git_commit" in meta and "runtime_s" in meta and "settings" in meta
         assert runner.NO_DELETES in meta["notes"]
     assert not (quick / "tmp").exists()  # traces are scratch, removed
@@ -76,7 +77,24 @@ def test_quick_results_follow_section_8(quick: Path) -> None:
     assert all(int(r["min"]) >= int(r["k_min"]) for r in vpi if r["k_min"] != "1")
     bal = rows(quick / "A3_balance.csv")
     assert "natural_record_speeding_rate" in bal[0]
-    assert all(r["label"] == "collusion experiment" for r in rows(quick / "A6c.csv"))
+    a6c = rows(quick / "A6c.csv")
+    assert all(r["label"] == "collusion experiment" for r in a6c)
+    # the fleet equal to the A3 main run's reads that run; the other has its own run
+    assert {(r["vehicles"], r["source"]) for r in a6c} == {
+        ("4", "own run"),
+        ("8", "A3 main run (400 s)"),
+    }
+    # (16, 3) in sparse areas: reported with its indexing delays, not attacked
+    assert ("16", "sparse") not in {(r["n_min"], r["area_type"]) for r in a3}
+    idx = {(r["n_min"], r["area_type"]): r for r in rows(quick / "A3_indexing.csv")}
+    assert set(idx) == {("1", "main"), ("16", "main"), ("1", "sparse"), ("16", "sparse")}
+    assert idx[("16", "sparse")]["reason"] == "too few indexes"
+    assert idx[("1", "main")]["attacked"] == "True" and idx[("1", "main")]["reason"] == ""
+    assert {"delay_median_s", "unindexed_at_end", "unindexed_share"} <= set(idx[("1", "main")])
+    a1meta = json.loads((quick / "A1.json").read_text())
+    assert a1meta["a1_time_cap_s"] == 30.0 and "a1_capped" in a1meta
+    assert a1meta["seeds"] == [1, 2] and a1meta["traces"]
+    assert (quick / "task_seconds.json").exists()
     a6b = rows(quick / "A6b.csv")
     assert a6b and all(r["learnt"] == r["expected"] for r in a6b)
 
@@ -201,8 +219,13 @@ def test_occupancy_and_vehicles_per_index() -> None:
 
 def test_estimate_lists_the_planned_work() -> None:
     plan = runner.estimate(runner.FULL)
-    assert plan["a3_simulations"] == 40 and plan["seeds"] == 5
+    assert plan["a3_simulations"] == 10 and plan["a3_pcs_per_simulation"] == 4  # shared runs
+    assert plan["seeds"] == 5 and plan["a1_seeds"] == 3
     assert plan["a1_streams_per_simulation"] == 7 * 2 + 2 * 3
+    assert plan["mode"] == "leakage_only" and plan["workers"] == 4
+    assert plan["a6c_reuses_a3_main"] and plan["a6c_simulations"] == 5 * 2  # 60 reuses A3
+    assert plan["a3_not_attacked"] == [["sparse", 64, 5], ["sparse", 256, 10]]
+    assert runner.QUICK.mode == "real"  # the real primitives everywhere but --full
 
 
 def test_summary_mean_and_interval_over_seeds() -> None:
@@ -212,8 +235,8 @@ def test_summary_mean_and_interval_over_seeds() -> None:
         {"seed": 1, "workload": "v", "tau": float("nan"), "n": 4},
     ]
     out = {r["workload"]: r for r in runner.summarise(rows, ("workload",))}
-    # mean 2; half-width 1.96 * std (ddof 1) / sqrt(2) = 1.96 * sqrt(2) / sqrt(2)
-    assert out["w"]["tau"] == 2.0 and out["w"]["tau_ci95"] == pytest.approx(1.96)
+    # mean 2; half-width t(0.975, 1) * std (ddof 1) / sqrt(2) = t(0.975, 1) = 12.706
+    assert out["w"]["tau"] == 2.0 and out["w"]["tau_ci95"] == pytest.approx(12.7062, abs=1e-3)
     assert out["w"]["seeds"] == 2 and out["w"]["n_ci95"] == 0.0
     assert out["v"]["seeds"] == 1 and out["v"]["n"] == 4.0
     assert out["v"]["tau"] != out["v"]["tau"]  # only NaN: NaN, not 0
@@ -264,3 +287,22 @@ def test_trace_cache_leaves_nothing_when_generation_fails(tmp_path: Path) -> Non
     with pytest.raises(RuntimeError):
         cache.cached(tmp_path, {"kind": "broken"}, broken)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_indexing_delay_and_unindexed_records() -> None:
+    raw = {
+        "records": [
+            {"rid": "a", "cause": "insert", "valid_from": 10.0},
+            {"rid": "b", "cause": "insert", "valid_from": 12.0},
+            {"rid": "c", "cause": "insert", "valid_from": 15.0},  # never indexed
+            {"rid": "a2", "cause": "rekey", "valid_from": 50.0},  # not an arrival
+        ],
+        "indexes": [
+            {"index_id": "X", "rids": ["a", "b"], "first_seen": 20.0},
+            {"index_id": "Y", "rids": ["a", "a2"], "first_seen": 60.0},  # a merge: not first
+        ],
+    }
+    got = runner.indexing(score.Truth(speed={}, index_rids={}, raw=raw))
+    assert got["records"] == 3 and got["indexed"] == 2 and got["unindexed_at_end"] == 1
+    assert got["unindexed_share"] == pytest.approx(1 / 3)
+    assert got["delay_max_s"] == 10.0 and got["delay_median_s"] == pytest.approx(9.0)

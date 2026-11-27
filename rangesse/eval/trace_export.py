@@ -27,14 +27,14 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from rangesse import envelope
+from rangesse import crypto, envelope
 from rangesse.config import Config, phase1
 from rangesse.crypto import MasterKeys
 from rangesse.datagen.speeds import Dataset, generate
@@ -230,6 +230,7 @@ def write(out: Path, adversary: dict[str, Any], ground_truth: dict[str, Any]) ->
     return adversary_path, truth_path
 
 
+TRACE_MODES = ("real", "leakage_only")
 LIMIT_THRESHOLDS = (50, 100, 110, 120)  # urban limit, highway limit, and the original two
 
 
@@ -515,6 +516,7 @@ def run_phase2(
     streams: Sequence[Stream] | None = None,
     variants: Sequence[Config] | None = None,
     slots: tuple[int, int] | None = None,
+    mode: str = "real",
 ) -> dict[str, Path]:
     """Simulate vehicles driving through a grid (rangesse.sim), with location queries spread
     over the run, and export: OUT/adversary/cloud/ (the cloud's trace and view),
@@ -539,7 +541,15 @@ def run_phase2(
     each variant's streams are exported to OUT/nk<n_min>_<k_min>/<stream name>/. ``cfg`` then
     gives only the query parameters (m, fresh window). ``slots`` = (first, total) places this
     run's queries among the instants of a larger shared run, so that a variant run alone gives
-    the same trace as in the shared run (for the equivalence test)."""
+    the same trace as in the shared run (for the equivalence test).
+
+    ``mode="leakage_only"`` (SPEC-QUESTION 94) runs the whole simulation and export inside
+    crypto.leakage_only(): the same code paths and random draws, with HPKE, Ed25519 and
+    AES-GCM replaced by plaintext stand-ins of the same sizes. The adversary views and ground
+    truth are the same as the real system's (tests/test_trace_equivalence.py); the ground
+    truth records the mode. The default is the real primitives."""
+    if mode not in TRACE_MODES:
+        raise ValueError(f"mode must be one of {TRACE_MODES}")
     if streams is None:
         if workload is not None:
             queries = len(workload.queries)
@@ -547,9 +557,10 @@ def run_phase2(
     out.mkdir(parents=True, exist_ok=True)
     work = scratch_dir()
     try:
-        return _run_phase2(
-            out, work, cfg, settings, seconds, queries, seed, streams, variants, slots
-        )
+        with crypto.leakage_only() if mode == "leakage_only" else nullcontext():
+            return _run_phase2(
+                out, work, cfg, settings, seconds, queries, seed, streams, variants, slots, mode
+            )
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -601,6 +612,7 @@ def _run_phase2(
     streams: Sequence[Stream],
     variants: Sequence[Config] | None,
     slots: tuple[int, int] | None,
+    mode: str,
 ) -> dict[str, Path]:
     from rangesse.crypto import MasterKeys
     from rangesse.pcs.core import PCS
@@ -768,6 +780,7 @@ def _run_phase2(
                 asked[(i, s.name)],
                 sorted(others),
                 None if variants is None else labels[i],
+                mode,
             )
             prefix = "" if variants is None else f"{labels[i]}/"
             paths.update({prefix + k: v for k, v in found.items()})
@@ -806,6 +819,7 @@ def _export_stream(
     asked: list[dict[str, Any]],
     others: Sequence[tuple[float, float]],
     variant: str | None = None,
+    mode: str = "real",
 ) -> dict[str, Path]:
     """One stream's adversary views and ground truth, without the other streams' queries."""
     prefix = f"{stream.name}/" if stream.name else ""
@@ -844,6 +858,7 @@ def _export_stream(
         "warning": "Scoring only. Never give this file to an attack or merge it with any "
         "adversary view.",
         "collusion": NO_COLLUSION_NOTE,
+        "trace_mode": mode,
         "queries": asked,
         "records": rec.intervals,
         "indexes": list(rec.indexes.values()),

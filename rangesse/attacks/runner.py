@@ -25,17 +25,20 @@ import argparse
 import csv
 import json
 import math
+import multiprocessing
 import platform
 import shutil
 import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy.stats import t as student_t
 
 from rangesse.attacks import cache, publicdata, sampler, score
 from rangesse.attacks.order import run_a1
@@ -45,7 +48,13 @@ from rangesse.attacks.values import ESTIMATORS, run_a2
 from rangesse.attacks.vehicle import run_a3
 from rangesse.attacks.views import load_cloud_view, load_rsu_view
 from rangesse.config import Config
-from rangesse.eval.trace_export import LIMIT_THRESHOLDS, Stream, run_phase2, workload_from
+from rangesse.eval.trace_export import (
+    LIMIT_THRESHOLDS,
+    Stream,
+    run_phase2,
+    variant_label,
+    workload_from,
+)
 from rangesse.sim.simulation import SimSettings
 
 NO_DELETES = (
@@ -58,16 +67,18 @@ POLICIES = ("all_l2", "live_only")
 @dataclass(frozen=True)
 class Profile:
     name: str
-    seeds: tuple[int, ...]
+    seeds: tuple[int, ...]  # A3 and A6
     # A1 / A2
+    a1_seeds: tuple[int, ...]
     a1_grid: int
     a1_vehicles: int
     a1_seconds: float
     a1_queries: int  # asked per stream
     a1_workloads: tuple[str, ...]
     a1_variant_workloads: tuple[str, ...]  # for "no past windows" and "scoped route"
-    a1_checkpoints: tuple[int, ...]
+    a1_checkpoints: tuple[int, ...]  # queries the cloud saw; the stream's last is added
     a1_nk: tuple[int, int]  # (n_min, k_min) of the A1/A2 runs
+    a1_time_cap_s: float | None  # per index, PQ-tree reductions (reported)
     # A3
     a3_nk: tuple[tuple[int, int], ...]
     a3_main: tuple[int, int, float, float]  # grid side, vehicles, seconds, Delta
@@ -75,16 +86,21 @@ class Profile:
     a3_queries: int
     a3_workloads: tuple[str, ...]
     a3_targets: int
+    a3_skip: tuple[tuple[str, int, int], ...]  # (area, n_min, k_min) not attacked
     # A6c
     a6c_fleets: tuple[int, ...]
     a6c_grid: int
     a6c_seconds: float
     prior_seconds: float  # length of the independent simulation behind the matched prior
+    # Running
+    workers: int  # settings run at once, in worker processes
+    mode: str  # trace mode: "real" or "leakage_only" (SPEC-QUESTION 94)
 
 
 QUICK = Profile(
     name="quick",
     seeds=(1, 2),
+    a1_seeds=(1, 2),
     a1_grid=2,
     a1_vehicles=8,
     a1_seconds=300.0,
@@ -93,21 +109,26 @@ QUICK = Profile(
     a1_variant_workloads=("uniform",),
     a1_checkpoints=(10, 30),
     a1_nk=(4, 2),
+    a1_time_cap_s=30.0,
     a3_nk=((1, 1), (16, 3)),
     a3_main=(2, 8, 400.0, 60.0),
     a3_sparse=(3, 3, 400.0, 10.0),
     a3_queries=60,
     a3_workloads=("realistic_limits",),
     a3_targets=40,
+    a3_skip=(("sparse", 16, 3),),
     a6c_fleets=(4, 8),
     a6c_grid=2,
     a6c_seconds=300.0,
     prior_seconds=300.0,
+    workers=2,
+    mode="real",
 )
 
 FULL = Profile(
     name="full",
     seeds=(1, 2, 3, 4, 5),
+    a1_seeds=(1, 2, 3),
     a1_grid=3,
     a1_vehicles=30,
     a1_seconds=3600.0,
@@ -122,19 +143,24 @@ FULL = Profile(
         "realistic_limits",
     ),
     a1_variant_workloads=("uniform", "fixed:10", "realistic_limits"),
-    a1_checkpoints=(10, 30, 100, 300, 1000, 3000, 10000),
+    a1_checkpoints=(10, 30, 100, 300, 1000, 3000, 5000, 10000, 15000),
     a1_nk=(256, 10),  # the scheme's defaults (P2 §3)
+    a1_time_cap_s=120.0,
     a3_nk=((1, 1), (16, 3), (64, 5), (256, 10)),
     a3_main=(3, 60, 2400.0, 60.0),
-    a3_sparse=(6, 6, 7200.0, 10.0),
+    a3_sparse=(6, 6, 25_000.0, 10.0),
     a3_queries=1500,
     a3_workloads=("realistic_limits", "uniform", "fixed:10"),
     a3_targets=500,
+    a3_skip=(("sparse", 64, 5), ("sparse", 256, 10)),  # too few indexes (#88 decisions)
     a6c_fleets=(10, 30, 60),
     a6c_grid=3,
     a6c_seconds=1800.0,
     prior_seconds=1800.0,
+    workers=4,
+    mode="leakage_only",
 )
+PROFILES = {p.name: p for p in (QUICK, FULL)}
 
 
 # --- Output helpers ---------------------------------------------------------------------------
@@ -173,8 +199,9 @@ def _fmt(v: Any) -> Any:
 
 
 def summarise(rows: Sequence[dict[str, Any]], keys: Sequence[str]) -> list[dict[str, Any]]:
-    """Mean and 95% interval (normal approximation, 1.96 standard errors) of every numeric
-    column over seeds, per setting (the ``keys`` columns)."""
+    """Mean and 95% confidence interval of every numeric column over seeds, per setting (the
+    ``keys`` columns): half-width t(0.975, n - 1) standard errors, Student t, since there are
+    only a few seeds (3 for A1/A2, 5 for the rest; 1.96 would understate the interval)."""
     groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     for r in rows:
         groups.setdefault(tuple(r.get(k) for k in keys), []).append(r)
@@ -198,7 +225,9 @@ def summarise(rows: Sequence[dict[str, Any]], keys: Sequence[str]) -> list[dict[
                 continue
             mean = float(np.mean(vals))
             half = (
-                1.96 * float(np.std(vals, ddof=1)) / math.sqrt(len(vals))
+                float(student_t.ppf(0.975, len(vals) - 1))
+                * float(np.std(vals, ddof=1))
+                / math.sqrt(len(vals))
                 if len(vals) > 1
                 else math.nan
             )
@@ -265,22 +294,20 @@ def trace(traces: Path, spec: dict[str, Any], generate: Any) -> Path:
     return folder
 
 
-def run_a1a2(
-    p: Profile, seed: int, work: Path, meta: dict[str, Any], traces: Path
-) -> tuple[list[dict[str, Any]], ...]:
+def run_a1a2(p: Profile, seed: int, work: Path, traces: Path) -> dict[str, Any]:
     settings = SimSettings(rows=p.a1_grid, cols=p.a1_grid, vehicles=p.a1_vehicles, seed=seed)
     cfg = Config(n_min=p.a1_nk[0], k_min=p.a1_nk[1])
     streams = a1_streams(p, seed)
     spec = {
         "kind": "A1A2", "cfg": cfg, "settings": settings, "seconds": p.a1_seconds,
-        "queries": p.a1_queries, "seed": seed,
+        "queries": p.a1_queries, "seed": seed, "mode": p.mode,
         "streams": stream_specs(streams, p.a1_queries, seed * 100 + 1),
     }  # fmt: skip
     folder = trace(
         traces,
         spec,
         lambda out: run_phase2(
-            out, cfg, settings, p.a1_seconds, p.a1_queries, seed, streams=streams
+            out, cfg, settings, p.a1_seconds, p.a1_queries, seed, streams=streams, mode=p.mode
         ),
     )
     priors: dict[tuple[str, str], A2Prior] = {}
@@ -289,6 +316,7 @@ def run_a1a2(
         priors[(wl, "matched")] = publicdata.matched_prior_from(speeds, seed + 1000, wl)
         priors[(wl, "mismatched")] = publicdata.mismatched_prior(seed + 2000, wl)
     a1_rows, a2_rows, own_rows = [], [], []
+    capped: dict[str, Any] = {}
     for s in streams:
         assert s.workload is not None
         wl = next(w for w in p.a1_workloads if workload_from(w, 1, 0, 256).name == s.workload.name)
@@ -301,12 +329,15 @@ def run_a1a2(
         base = folder / s.name
         view = load_cloud_view(base / "adversary" / "cloud")
         truth = score.load_ground_truth(base / "ground_truth")
-        a1 = run_a1(view, A1Prior(), p.a1_checkpoints)
+        checkpoints = tuple(sorted({*p.a1_checkpoints, len(view.queries)}))
+        a1 = run_a1(view, A1Prior(), checkpoints, p.a1_time_cap_s)
+        if a1.capped:
+            capped[s.name] = a1.capped
         own = score.score_ownership(a1.ownership, truth)
         own.pop("mismatched", None)
         own_rows.append({**labels, **own})
         for r in score.score_a1(a1, truth):
-            a1_rows.append({**labels, **r})
+            a1_rows.append({**labels, **r, "indexes_capped": len(a1.capped)})
         if labels["variant"] == "main":
             for prior_name in ("matched", "mismatched"):
                 prior = priors[(wl, prior_name)]
@@ -314,10 +345,14 @@ def run_a1a2(
                     for r in score.score_a2(run_a2(a1, prior, est), truth, prior_name):
                         a2_rows.append({**labels, **r})
         progress(f"  A1/A2 seed {seed} {s.name}: {len(view.queries)} visible queries")
-    meta.setdefault("a2_priors", {})[str(seed)] = {
-        f"{wl}/{name}": pr.to_metadata() for (wl, name), pr in priors.items()
+    meta = {
+        "a2_priors": {
+            str(seed): {f"{wl}/{name}": pr.to_metadata() for (wl, name), pr in priors.items()}
+        },
+        "a1_capped": {str(seed): capped},
+        "traces": {f"A1A2/{seed}": cache.manifest(folder)},
     }
-    return a1_rows, a2_rows, own_rows
+    return {"A1": a1_rows, "A2": a2_rows, "A1_ownership": own_rows, "meta": meta}
 
 
 # --- A3 and A6 --------------------------------------------------------------------------------
@@ -376,93 +411,162 @@ def occupancy(truth: score.Truth, interval_s: float) -> dict[str, float]:
     }
 
 
-def run_a3_setting(
-    p: Profile,
-    seed: int,
-    nk: tuple[int, int],
-    area: str,
-    work: Path,
-    meta: dict[str, Any],
-    traces: Path,
-) -> tuple[list[dict[str, Any]], ...]:
+def indexing(truth: score.Truth) -> dict[str, float]:
+    """How long each record waited at the PCS before it was indexed: from its arrival (the
+    PCS's directory got it) to the first index holding it; and how many were never indexed by
+    the end of the run (still buffered)."""
+    first: dict[str, float] = {}
+    for idx in truth.raw.get("indexes", []):
+        for rid in idx.get("rids", ()):
+            first[rid] = min(first.get(rid, math.inf), float(idx["first_seen"]))
+    delays: list[float] = []
+    unindexed = 0
+    for r in truth.raw.get("records", []):
+        if r.get("cause") != "insert":
+            continue
+        t = first.get(r["rid"])
+        if t is None:
+            unindexed += 1
+        else:
+            delays.append(t - float(r["valid_from"]))
+    out: dict[str, float] = {
+        "records": float(len(delays) + unindexed),
+        "indexed": float(len(delays)),
+        "unindexed_at_end": float(unindexed),
+        "unindexed_share": unindexed / (len(delays) + unindexed) if delays or unindexed else 0.0,
+    }
+    qs = (("p10", 10), ("p25", 25), ("median", 50), ("p75", 75), ("p90", 90), ("p99", 99))
+    for name, q in qs:
+        out[f"delay_{name}_s"] = float(np.percentile(delays, q)) if delays else math.nan
+    out["delay_mean_s"] = float(np.mean(delays)) if delays else math.nan
+    out["delay_max_s"] = max(delays) if delays else math.nan
+    return out
+
+
+def run_a3_area(p: Profile, seed: int, area: str, work: Path, traces: Path) -> dict[str, Any]:
+    """One shared run per (area type, seed): a PCS per (n_min, k_min) fed by the same vehicles
+    and RSUs (SPEC-QUESTION 94); each (n_min, k_min) is attacked from its own PCS's traces."""
     grid_side, vehicles, seconds, delta = p.a3_main if area == "main" else p.a3_sparse
     settings = SimSettings(rows=grid_side, cols=grid_side, vehicles=vehicles, seed=seed)
-    cfg = Config(n_min=nk[0], k_min=nk[1], delta_s=delta, b_max=max(Config().b_max, nk[0]))
+    configs = [
+        Config(n_min=n, k_min=k, delta_s=delta, b_max=max(Config().b_max, n)) for n, k in p.a3_nk
+    ]
     streams = a3_streams(p, seed)
     spec = {
-        "kind": "A3", "area": area, "cfg": cfg, "settings": settings, "seconds": seconds,
-        "queries": p.a3_queries, "seed": seed,
+        "kind": "A3", "area": area, "variants": configs, "settings": settings,
+        "seconds": seconds, "queries": p.a3_queries, "seed": seed, "mode": p.mode,
         "streams": stream_specs(streams, p.a3_queries, seed * 100 + 3),
     }  # fmt: skip
     folder = trace(
         traces,
         spec,
-        lambda out: run_phase2(out, cfg, settings, seconds, p.a3_queries, seed, streams=streams),
+        lambda out: run_phase2(
+            out,
+            configs[0],
+            settings,
+            seconds,
+            p.a3_queries,
+            seed,
+            streams=streams,
+            variants=configs,
+            mode=p.mode,
+        ),
     )
-    setting = {"seed": seed, "n_min": nk[0], "k_min": nk[1], "area_type": area}
-    first = score.load_ground_truth(folder / streams[0].name / "ground_truth")
-    vpi = {**setting, **score.vehicles_per_index_summary(score.vehicles_per_index(first))}
-    vpi.update(occupancy(first, settings.report_interval_s))
-    progress(f"  A3 {area} {nk} seed {seed}: vehicles per index {vpi}")
     calib = publicdata.simulated_reports(
         settings, p.prior_seconds, seed + 3000, work / f"cal{seed}"
     )
     rates = publicdata.road_speeding_rates(calib)
-    a3_rows, balance_rows, a6a_rows, a6b_rows = [], [], [], []
-    for s in streams:
-        assert s.workload is not None
-        wl = next(w for w in p.a3_workloads if workload_from(w, 1, 0, 256).name == s.workload.name)
-        thresholds = LIMIT_THRESHOLDS if wl == "realistic_limits" else ()
-        prior = A2Prior(
-            speed_quantiles=publicdata.quantile_table([v for v, _ in calib]),
-            prior_source=f"matched: independent simulation, seed {seed + 3000}",
-            workload_shape=f"{publicdata.WORKLOAD_SHAPE}; workload {wl}",
-            workload_touch_profile=publicdata.touch_profile(wl, seed + 4000),
-        )
-        base = folder / s.name
-        view = load_cloud_view(base / "adversary" / "cloud")
-        truth = score.load_ground_truth(base / "ground_truth")
-        labels = {**setting, "workload": wl, "fetch_policy": s.fetch_policy, "variant": _variant(s)}
-        if not view.queries:
-            progress(f"    {s.name}: no query reached the cloud")
+    a3_rows, balance_rows, vpi_rows, idx_rows, a6a_rows, a6b_rows = [], [], [], [], [], []
+    granted: list[str] = []
+    for nk, cfg in zip(p.a3_nk, configs, strict=True):
+        vfolder = folder / variant_label(cfg)
+        setting = {"seed": seed, "n_min": nk[0], "k_min": nk[1], "area_type": area}
+        first = score.load_ground_truth(vfolder / streams[0].name / "ground_truth")
+        vpi = {**setting, **score.vehicles_per_index_summary(score.vehicles_per_index(first))}
+        vpi.update(occupancy(first, settings.report_interval_s))
+        vpi_rows.append(vpi)
+        skipped = (area, nk[0], nk[1]) in p.a3_skip
+        idx_rows.append(
+            {**setting, "attacked": not skipped, "reason": "too few indexes" if skipped else "",
+             "indexes": vpi.get("indexes", 0), **indexing(first)}
+        )  # fmt: skip
+        progress(f"  A3 {area} {nk} seed {seed}: vehicles per index {vpi}")
+        if skipped:
             continue
-        a1 = run_a1(view, A1Prior(), (len(view.queries),))
-        at = view.queries[-1].time
-        for definition in ("limit", "rare"):
-            targets, balance = sampler.sample_targets(
-                truth, p.a3_targets, seed + 5, prior, settings.report_interval_s, nk[0], nk[1],
-                at, rates, thresholds, definition=definition,
-            )  # fmt: skip
-            balance_rows.append({**labels, "definition": definition, **balance})
-            if not targets:
+        for s in streams:
+            assert s.workload is not None
+            wl = next(
+                w for w in p.a3_workloads if workload_from(w, 1, 0, 256).name == s.workload.name
+            )
+            thresholds = LIMIT_THRESHOLDS if wl == "realistic_limits" else ()
+            prior = A2Prior(
+                speed_quantiles=publicdata.quantile_table([v for v, _ in calib]),
+                prior_source=f"matched: independent simulation, seed {seed + 3000}",
+                workload_shape=f"{publicdata.WORKLOAD_SHAPE}; workload {wl}",
+                workload_touch_profile=publicdata.touch_profile(wl, seed + 4000),
+            )
+            base = vfolder / s.name
+            view = load_cloud_view(base / "adversary" / "cloud")
+            truth = score.load_ground_truth(base / "ground_truth")
+            labels = {
+                **setting, "workload": wl, "fetch_policy": s.fetch_policy, "variant": _variant(s)
+            }  # fmt: skip
+            if not view.queries:
+                progress(f"    {s.name}: no query reached the cloud")
                 continue
-            decisions = run_a3(view, a1, sampler.attack_inputs(targets))
-            for r in score.score_a3(
-                decisions, [t.speeding for t in targets], [t.area_class for t in targets]
-            ):
-                a3_rows.append({**labels, "definition": definition, **r})
-            meta.setdefault("a3_granted_fields", sorted(asdict(targets[0].prior)))
-        if area == "main" and nk == p.a3_nk[0] and labels["variant"] == "main":
-            for rsu in sorted(base.glob("adversary/rsu_*")):
-                rid = int(rsu.name.split("_")[1])
-                rview = load_rsu_view(rsu)
-                if s.fetch_policy == POLICIES[0]:
-                    res = run_a6a(rview, publicdata.a6_prior(settings, rid))
-                    for r in score.score_a6a(res, truth, prior.speed_quantiles):
-                        a6a_rows.append({"seed": seed, **r})
-                a6b_rows.append({"seed": seed, "workload": wl, "fetch_policy": s.fetch_policy,
-                                 **score.score_a6b(rid, run_a6b(rview), truth)})  # fmt: skip
-    meta.setdefault("a3_rates", {})[f"{seed}/{area}/{nk}"] = rates
-    return a3_rows, balance_rows, [vpi], a6a_rows, a6b_rows
+            a1 = run_a1(view, A1Prior(), (len(view.queries),), p.a1_time_cap_s)
+            at = view.queries[-1].time
+            for definition in ("limit", "rare"):
+                targets, balance = sampler.sample_targets(
+                    truth, p.a3_targets, seed + 5, prior, settings.report_interval_s, nk[0],
+                    nk[1], at, rates, thresholds, definition=definition,
+                )  # fmt: skip
+                balance_rows.append({**labels, "definition": definition, **balance})
+                if not targets:
+                    continue
+                decisions = run_a3(view, a1, sampler.attack_inputs(targets))
+                for r in score.score_a3(
+                    decisions, [t.speeding for t in targets], [t.area_class for t in targets]
+                ):
+                    a3_rows.append(
+                        {**labels, "definition": definition, **r, "indexes_capped": len(a1.capped)}
+                    )
+                granted = granted or sorted(asdict(targets[0].prior))
+            if area == "main" and nk == p.a3_nk[0] and labels["variant"] == "main":
+                for rsu in sorted(base.glob("adversary/rsu_*")):
+                    rid = int(rsu.name.split("_")[1])
+                    rview = load_rsu_view(rsu)
+                    if s.fetch_policy == POLICIES[0]:
+                        res = run_a6a(rview, publicdata.a6_prior(settings, rid))
+                        for r in score.score_a6a(res, truth, prior.speed_quantiles):
+                            a6a_rows.append({"seed": seed, **r})
+                    a6b_rows.append({"seed": seed, "workload": wl, "fetch_policy": s.fetch_policy,
+                                     **score.score_a6b(rid, run_a6b(rview), truth)})  # fmt: skip
+    a6c_rows: list[dict[str, Any]] = []
+    if area == "main" and reuses_a3(p) and vehicles in p.a6c_fleets:
+        # A6c's fleet of this size reads this run's RSU views (they do not depend on n_min)
+        source = folder / variant_label(configs[0]) / streams[0].name
+        a6c_rows = a6c_rows_of(source, seed, vehicles, f"A3 main run ({seconds:.0f} s)", seconds)
+    meta = {
+        "a3_rates": {f"{seed}/{area}": rates},
+        "a3_granted_fields": granted,
+        "traces": {f"A3/{seed}/{area}": cache.manifest(folder)},
+    }
+    return {
+        "A3": a3_rows, "A3_balance": balance_rows, "A3_vehicles_per_index": vpi_rows,
+        "A3_indexing": idx_rows, "A6a": a6a_rows, "A6b": a6b_rows, "A6c": a6c_rows,
+        "meta": meta,
+    }  # fmt: skip
 
 
-def run_a6c_fleet(p: Profile, seed: int, fleet: int, traces: Path) -> list[dict[str, Any]]:
-    settings = SimSettings(rows=p.a6c_grid, cols=p.a6c_grid, vehicles=fleet, seed=seed)
-    spec = {"kind": "A6c", "cfg": Config(), "settings": settings, "seconds": p.a6c_seconds,
-            "queries": 10, "seed": seed}  # fmt: skip
-    folder = trace(
-        traces, spec, lambda out: run_phase2(out, Config(), settings, p.a6c_seconds, 10, seed)
-    )
+def reuses_a3(p: Profile) -> bool:
+    """A6c's largest fleet reads the A3 main run when the grid and fleet are the same."""
+    return p.a6c_grid == p.a3_main[0] and p.a3_main[1] in p.a6c_fleets
+
+
+def a6c_rows_of(
+    folder: Path, seed: int, fleet: int, source: str, seconds: float
+) -> list[dict[str, Any]]:
     truth = score.load_ground_truth(folder / "ground_truth")
     views = {int(d.name.split("_")[1]): load_rsu_view(d) for d in folder.glob("adversary/rsu_*")}
     sites = {r["rsu_id"]: (r["lat"], r["lon"]) for r in truth.raw["rsus"]}
@@ -486,6 +590,8 @@ def run_a6c_fleet(p: Profile, seed: int, fleet: int, traces: Path) -> list[dict[
             "label": "collusion experiment",
             "vehicles": fleet,
             "vehicles_per_rsu": fleet / len(sites),
+            "source": source,
+            "seconds": seconds,
             "pairs": len(pairs),
             "links": int(total),
             "accuracy": right / total if total else math.nan,
@@ -493,6 +599,45 @@ def run_a6c_fleet(p: Profile, seed: int, fleet: int, traces: Path) -> list[dict[
             "advantage": (right - rand) / total if total else math.nan,
         }
     ]
+
+
+def run_a6c_fleet(p: Profile, seed: int, fleet: int, traces: Path) -> dict[str, Any]:
+    settings = SimSettings(rows=p.a6c_grid, cols=p.a6c_grid, vehicles=fleet, seed=seed)
+    spec = {"kind": "A6c", "cfg": Config(), "settings": settings, "seconds": p.a6c_seconds,
+            "queries": 10, "seed": seed, "mode": p.mode}  # fmt: skip
+    folder = trace(
+        traces,
+        spec,
+        lambda out: run_phase2(out, Config(), settings, p.a6c_seconds, 10, seed, mode=p.mode),
+    )
+    rows = a6c_rows_of(folder, seed, fleet, "own run", p.a6c_seconds)
+    return {"A6c": rows, "meta": {"traces": {f"A6c/{seed}/{fleet}": cache.manifest(folder)}}}
+
+
+def run_task(task: tuple[str, str, int, Any], work: str, traces: str) -> dict[str, Any]:
+    """One unit of work, in a worker process: ("A1", profile, seed, None), ("A3", profile,
+    seed, area) or ("A6c", profile, seed, fleet)."""
+    kind, profile, seed, extra = task
+    p = PROFILES[profile]
+    started = time.time()
+    if kind == "A1":
+        result = run_a1a2(p, seed, Path(work), Path(traces))
+    elif kind == "A3":
+        result = run_a3_area(p, seed, extra, Path(work), Path(traces))
+    else:
+        result = run_a6c_fleet(p, seed, extra, Path(traces))
+    took = round(time.time() - started, 1)
+    result["meta"].setdefault("task_seconds", {})[f"{kind}/{seed}/{extra}"] = took
+    progress(f"  done {kind} seed {seed} {extra or ''} in {took / 60:.1f} min")
+    return result
+
+
+def merge_meta(into: dict[str, Any], add: dict[str, Any]) -> None:
+    for k, v in add.items():
+        if isinstance(v, dict) and isinstance(into.get(k), dict):
+            merge_meta(into[k], v)
+        elif k not in into or not into[k]:
+            into[k] = v
 
 
 # --- SUMMARY.md sections ----------------------------------------------------------------------
@@ -516,6 +661,10 @@ SECTIONS: list[tuple[str, str, list[str], list[str]]] = [
      ["n_min", "k_min", "area_type"],
      ["indexes", "median", "p90", "max", "single_vehicle_share", "at_most_2_share",
       "share_over_2", "max_present"]),
+    ("A3_indexing", "A3: time to indexing, and records unindexed at the end",
+     ["n_min", "k_min", "area_type", "reason"],
+     ["indexes", "delay_median_s", "delay_p90_s", "delay_p99_s", "delay_max_s",
+      "unindexed_at_end", "unindexed_share"]),
     ("A3_balance", "A3: target balance and natural speeding rate",
      ["n_min", "k_min", "area_type", "definition"],
      ["candidates", "candidates_speeding", "targets", "targets_speeding_share",
@@ -551,7 +700,7 @@ def summary_sections(folder: Path) -> list[str]:
         meta = json.loads(metas[0].read_text())
         lines += [
             f"Profile `{meta.get('profile')}`, seeds {meta.get('seeds')}, git commit "
-            f"{meta.get('git_commit')}. Mean ± 95% interval (1.96 standard errors) over seeds; "
+            f"{meta.get('git_commit')}. Mean ± 95% confidence interval (Student t) over seeds; "
             "per-seed rows, all checkpoints and the granted prior knowledge are in "
             "results/attacks/.",
             "",
@@ -589,22 +738,44 @@ def summary_sections(folder: Path) -> list[str]:
 # --- Main -------------------------------------------------------------------------------------
 
 
+def tasks(p: Profile, only: set[str]) -> list[tuple[str, str, int, Any]]:
+    """The work, largest first (A3 main runs, then A1/A2, then the rest)."""
+    out: list[tuple[str, str, int, Any]] = []
+    if "A3" in only:
+        out += [("A3", p.name, s, "main") for s in p.seeds]
+    if "A1" in only:
+        out += [("A1", p.name, s, None) for s in p.a1_seeds]
+    if "A3" in only:
+        out += [("A3", p.name, s, "sparse") for s in p.seeds]
+    if "A6" in only:
+        fleets = [f for f in p.a6c_fleets if not (reuses_a3(p) and f == p.a3_main[1])]
+        if not reuses_a3(p) or "A3" not in only:
+            fleets = list(p.a6c_fleets)
+        out += [("A6c", p.name, s, f) for s in p.seeds for f in fleets]
+    return out
+
+
 def estimate(p: Profile) -> dict[str, Any]:
     a1_streams_n = len(p.a1_workloads) * len(POLICIES) + 2 * len(p.a1_variant_workloads)
     a3_streams_n = len(p.a3_workloads) * (len(POLICIES) + 1)
     return {
         "profile": p.name,
+        "mode": p.mode,
+        "workers": p.workers,
         "seeds": len(p.seeds),
-        "a1_simulations": len(p.seeds),
+        "a1_seeds": len(p.a1_seeds),
+        "a1_simulations": len(p.a1_seeds),
         "a1_streams_per_simulation": a1_streams_n,
-        "a1_queries_asked_total": len(p.seeds) * a1_streams_n * p.a1_queries,
+        "a1_queries_asked_total": len(p.a1_seeds) * a1_streams_n * p.a1_queries,
         "a1_simulated_seconds_each": p.a1_seconds,
-        "a3_simulations": len(p.seeds) * len(p.a3_nk) * 2,
-        "a3_streams_per_simulation": a3_streams_n,
-        "a3_queries_asked_total": len(p.seeds) * len(p.a3_nk) * 2 * a3_streams_n * p.a3_queries,
+        "a3_simulations": len(p.seeds) * 2,
+        "a3_pcs_per_simulation": len(p.a3_nk),
+        "a3_streams_per_pcs": a3_streams_n,
+        "a3_queries_asked_total": len(p.seeds) * 2 * len(p.a3_nk) * a3_streams_n * p.a3_queries,
         "a3_simulated_seconds": {"main": p.a3_main[2], "sparse": p.a3_sparse[2]},
-        "a6c_simulations": len(p.seeds) * len(p.a6c_fleets),
-        "prior_simulations": len(p.seeds) * (len(p.a1_workloads) + len(p.a3_nk) * 2),
+        "a3_not_attacked": [list(s) for s in p.a3_skip],
+        "a6c_simulations": len([t for t in tasks(p, {"A6"} | {"A3"}) if t[0] == "A6c"]),
+        "a6c_reuses_a3_main": reuses_a3(p),
     }
 
 
@@ -618,6 +789,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", default="A1,A3,A6", help="A1 (with A2), A3 (with A6a, A6b), A6 (A6c)")
     ap.add_argument("--work-dir", help="scratch space for prior simulations (default OUT/tmp)")
     ap.add_argument("--traces", help="trace cache (default OUT/traces)")
+    ap.add_argument("--workers", type=int, help="worker processes (default: the profile's)")
     args = ap.parse_args(argv)
     if args.estimate:
         print(json.dumps(estimate(FULL), indent=2))
@@ -628,87 +800,111 @@ def main(argv: list[str] | None = None) -> int:
     traces = Path(args.traces) if args.traces else out / "traces"
     work.mkdir(parents=True, exist_ok=True)
     only = {x.strip().upper() for x in args.only.split(",")}
+    workers = args.workers or p.workers
     started = time.time()
     common = {
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started)),
         "profile": p.name,
+        "trace_mode": p.mode,
+        "workers": workers,
         "git_commit": git_commit(),
         "python": platform.python_version(),
         "machine": platform.platform(),
-        "seeds": list(p.seeds),
         "settings": asdict(p),
         "notes": [NO_DELETES],
+        "ci95": "half-width of a 95% confidence interval over seeds: Student t, n - 1 degrees",
     }
+    jobs = tasks(p, only)
+    progress(f"{len(jobs)} tasks on {workers} worker(s), trace mode {p.mode}")
+    results: list[dict[str, Any]] = []
+    if workers > 1:
+        ctx = multiprocessing.get_context("forkserver")
+        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
+            futures = [pool.submit(run_task, t, str(work), str(traces)) for t in jobs]
+            results = [f.result() for f in futures]
+    else:
+        results = [run_task(t, str(work), str(traces)) for t in jobs]
+    rows: dict[str, list[dict[str, Any]]] = {}
+    meta: dict[str, Any] = {}
+    for r in results:
+        for name, got in r.items():
+            if name != "meta":
+                rows.setdefault(name, []).extend(got)
+        merge_meta(meta, r["meta"])
 
-    def finish(
-        name: str, rows: list[dict[str, Any]], keys: Sequence[str], meta: dict[str, Any]
-    ) -> None:
-        write_rows(out / f"{name}.csv", rows)
-        write_rows(out / f"{name}_summary.csv", summarise(rows, keys))
-        meta = {**common, **meta, "attack": name, "runtime_s": round(time.time() - started, 1)}
-        (out / f"{name}.json").write_text(json.dumps(meta, indent=2, default=str) + "\n")
+    def finish(name: str, keys: Sequence[str], extra: dict[str, Any], seeds: Sequence[int]) -> None:
+        got = rows.get(name, [])
+        write_rows(out / f"{name}.csv", got)
+        write_rows(out / f"{name}_summary.csv", summarise(got, keys))
+        body = {**common, "seeds": list(seeds), **extra, "attack": name,
+                "runtime_s": round(time.time() - started, 1)}  # fmt: skip
+        (out / f"{name}.json").write_text(json.dumps(body, indent=2, default=str) + "\n")
 
+    traces_meta = meta.get("traces", {})
     if "A1" in only:
-        progress("A1/A2")
-        meta: dict[str, Any] = {"granted_A1": A1Prior().to_metadata()}
-        a1, a2, own = [], [], []
-        for seed in p.seeds:
-            r1, r2, ro = run_a1a2(p, seed, work, meta, traces)
-            a1 += r1
-            a2 += r2
-            own += ro
-        finish("A1", a1, ("workload", "fetch_policy", "variant", "queries"), {
-            **meta, "workloads": list(p.a1_workloads), "limit_thresholds": list(LIMIT_THRESHOLDS),
-            "checkpoint_note": "queries = queries the cloud saw; queries_asked alongside (#83)",
-        })  # fmt: skip
-        finish("A1_ownership", own, ("workload", "fetch_policy", "variant"), {})
+        a1meta = {
+            "granted_A1": A1Prior().to_metadata(),
+            "a2_priors": meta.get("a2_priors", {}),
+            "a1_time_cap_s": p.a1_time_cap_s,
+            "a1_capped": meta.get("a1_capped", {}),
+            "workloads": list(p.a1_workloads),
+            "limit_thresholds": list(LIMIT_THRESHOLDS),
+            "checkpoint_note": "queries = queries the cloud saw, at fixed counts and at the "
+            "stream's last visible query; queries_asked alongside (#83)",
+            "traces": {k: v for k, v in traces_meta.items() if k.startswith("A1A2/")},
+        }
+        finish("A1", ("workload", "fetch_policy", "variant", "queries"), a1meta, p.a1_seeds)
+        finish("A1_ownership", ("workload", "fetch_policy", "variant"), {}, p.a1_seeds)
         finish(
             "A2",
-            a2,
             ("workload", "fetch_policy", "estimator", "prior", "orientation", "scope", "queries"),
-            meta,
+            a1meta,
+            p.a1_seeds,
         )
     if "A3" in only:
-        progress("A3, A6a, A6b")
-        meta = {"limit_thresholds": list(LIMIT_THRESHOLDS), "speeding": "over the posted limit "
-                "(50 km/h urban, 100 km/h highway); variant 'rare': >= 100 km/h"}  # fmt: skip
-        a3, bal, vpi, a6a, a6b = [], [], [], [], []
-        for seed in p.seeds:
-            for area in ("main", "sparse"):
-                for nk in p.a3_nk:
-                    r = run_a3_setting(p, seed, nk, area, work, meta, traces)
-                    a3 += r[0]
-                    bal += r[1]
-                    vpi += r[2]
-                    a6a += r[3]
-                    a6b += r[4]
-        keys = (
-            "n_min",
-            "k_min",
-            "area_type",
-            "workload",
-            "fetch_policy",
-            "variant",
-            "definition",
-            "area_class",
-        )
-        finish("A3", a3, keys, meta)
-        finish("A3_balance", bal, keys[:-1], {})
-        finish("A3_vehicles_per_index", vpi, ("n_min", "k_min", "area_type"), {})
+        a3meta = {
+            "limit_thresholds": list(LIMIT_THRESHOLDS),
+            "speeding": "over the posted limit (50 km/h urban, 100 km/h highway); variant "
+            "'rare': >= 100 km/h",
+            "a3_rates": meta.get("a3_rates", {}),
+            "a3_granted_fields": meta.get("a3_granted_fields", []),
+            "a1_time_cap_s": p.a1_time_cap_s,
+            "not_attacked": {f"{a}/{n}/{k}": "too few indexes" for a, n, k in p.a3_skip},
+            "shared_run": "one simulation per (area type, seed) feeds a PCS per (n_min, "
+            "k_min); the PCS instances agree on every ack status (checked)",
+            "traces": {k: v for k, v in traces_meta.items() if k.startswith("A3/")},
+        }
+        keys = ("n_min", "k_min", "area_type", "workload", "fetch_policy", "variant",
+                "definition", "area_class")  # fmt: skip
+        finish("A3", keys, a3meta, p.seeds)
+        finish("A3_balance", keys[:-1], {}, p.seeds)
+        finish("A3_vehicles_per_index", ("n_min", "k_min", "area_type"), {}, p.seeds)
+        finish("A3_indexing", ("n_min", "k_min", "area_type", "reason"), {
+            "note": "delay from a record's arrival at the PCS to the first index holding it; "
+            "records still unindexed when the run ended"}, p.seeds)  # fmt: skip
         finish(
             "A6a",
-            a6a,
             ("rsu_id", "estimator"),
             {"granted": "A6Prior per RSU (rsu_id, position, coverage, roads, neighbours)"},
+            p.seeds,
         )
-        finish("A6b", a6b, ("rsu_id", "workload", "fetch_policy"), {})
+        finish("A6b", ("rsu_id", "workload", "fetch_policy"), {}, p.seeds)
     if "A6" in only:
-        progress("A6c")
-        rows = []
-        for seed in p.seeds:
-            for fleet in p.a6c_fleets:
-                rows += run_a6c_fleet(p, seed, fleet, traces)
-        finish("A6c", rows, ("vehicles",), {"label": "collusion experiment (A §6, A6c)"})
+        finish(
+            "A6c",
+            ("vehicles",),
+            {
+                "label": "collusion experiment (A §6, A6c)",
+                "reuse": "the fleet equal to the A3 main run's reads that run's RSU views"
+                if reuses_a3(p)
+                else "",
+                "traces": {k: v for k, v in traces_meta.items() if k.startswith(("A6c/", "A3/"))},
+            },
+            p.seeds,
+        )
+    (out / "task_seconds.json").write_text(
+        json.dumps(meta.get("task_seconds", {}), indent=2) + "\n"
+    )
     shutil.rmtree(work, ignore_errors=True)
     progress(f"done in {(time.time() - started) / 60:.1f} min; results in {out}/")
     return 0

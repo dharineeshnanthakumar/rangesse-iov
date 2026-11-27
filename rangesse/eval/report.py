@@ -203,6 +203,11 @@ DESCRIPTIONS.update(
             "Distinct vehicles per index for every (n_min, k_min) and area type, and how many "
             "vehicles were present in a region at once (sparse areas), before attacking."
         ),
+        "attack_A3_indexing": (
+            "How long records waited at the PCS before an index held them, and how many were "
+            "still unindexed at the end, per (n_min, k_min) and area type; settings with too "
+            "few indexes are reported here and not attacked."
+        ),
         "attack_A6a": (
             "What an RSU learns from timing alone: each visit's speed from how long the vehicle "
             "stays in its serving zone, against guessing the prior median (docs/ATTACKS.md §6)."
@@ -2238,6 +2243,7 @@ ATTACKS: list[tuple[str, str]] = [
     ("A2", "Attack A2: value reconstruction (cloud)"),
     ("A3", "Attack A3: per-vehicle inference (cloud)"),
     ("A3_vehicles_per_index", "Attack A3: distinct vehicles per index"),
+    ("A3_indexing", "Attack A3: time to indexing"),
     ("A6a", "Attack A6a: speed from dwell time (RSU)"),
     ("A6b", "Attack A6b: query timing disclosure (RSU)"),
     ("A6c", "Attack A6c: linking across RSUs (collusion experiment)"),
@@ -2263,7 +2269,7 @@ def _attack_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
         },
         "seeds": {"seeds": ", ".join(str(s) for s in seeds)},
         "columns": {
-            "*_ci95": "half-width of the 95% interval over seeds (1.96 standard errors)",
+            "*_ci95": "half-width of the 95% confidence interval over seeds (Student t, n - 1 df)",
             "seeds": "seeds behind each row",
         },
     }

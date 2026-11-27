@@ -2,6 +2,9 @@
 
 - The shared A3 run: one simulation feeding a PCS per (n_min, k_min) gives, for each, exactly
   the traces of a run with that PCS alone.
+- Leakage-only mode: the same run with HPKE, Ed25519 and AES-GCM replaced by plaintext
+  stand-ins gives the real system's views and ground truth, for 3 seeds x each area type, with
+  both fetch policies, the no-past-windows variant and several streams in one run.
 
 Both compare every field of every view, raw trace and ground truth, with opaque values
 (digests, which HPKE keeps random, and the other identifiers) up to one consistent renaming.
@@ -119,3 +122,153 @@ def test_the_comparison_finds_differences(tmp_path: Path) -> None:
     ren = Renaming()
     assert ren.same("r1", "x1") and ren.same("r1", "x1") and ren.same("r2", "x2")
     assert not ren.same("r1", "x2") and not ren.same("r3", "x1")  # one-to-one
+
+
+# --- SPEC-QUESTION 94: leakage-only traces equal the real system's -----------------------------
+
+AREAS = {
+    # area type: (simulation, batching) at a small size
+    "main": (SimSettings(rows=2, cols=2, vehicles=8), {"delta_s": 30.0, "n_min": 4, "k_min": 2}),
+    "sparse": (SimSettings(rows=3, cols=3, vehicles=3), {"delta_s": 10.0, "n_min": 1, "k_min": 1}),
+}
+
+
+def all_streams(seed: int) -> list[Stream]:
+    limits = workload_from("realistic_limits", 20, seed, 256)
+    uniform = workload_from("uniform", 20, seed + 50, 256)
+    return [
+        Stream("limits__all_l2", limits, "all_l2"),
+        Stream("limits__live_only", limits, "live_only"),
+        Stream("limits__live_only__nopast", limits, "live_only", past_windows=False),
+        Stream("uniform__all_l2", uniform, "all_l2"),
+    ]
+
+
+@pytest.mark.parametrize("area", sorted(AREAS))
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_leakage_only_equals_the_real_system(tmp_path: Path, seed: int, area: str) -> None:
+    import json
+
+    settings, batching = AREAS[area]
+    settings = dataclasses.replace(settings, seed=seed)
+    cfg = Config(test_mode=True, rng_seed=2000 + seed, b_max=64, **batching)  # type: ignore[arg-type]
+    for mode in ("real", "leakage_only"):
+        run_phase2(tmp_path / mode, cfg, settings, 300.0, 20, seed, streams=all_streams(seed),
+                   mode=mode)  # fmt: skip
+    assert (
+        compare_folders(tmp_path / "real", tmp_path / "leakage_only", ignore=("trace_mode",)) == []
+    )
+    for mode in ("real", "leakage_only"):
+        truth = tmp_path / mode / "limits__all_l2" / "ground_truth" / "ground_truth.json"
+        data = json.loads(truth.read_text())
+        assert data["trace_mode"] == mode
+        assert data["indexes"] and data["queries"]  # the run built indexes and was queried
+
+
+def test_leakage_only_is_scoped_and_keeps_failures() -> None:
+    from rangesse import crypto
+
+    key, other = bytes(32), bytes([1]) * 32
+    nonce, ad, msg = bytes(12), b"ad", b"plaintext"
+    real = crypto.aead_encrypt(key, nonce, msg, ad)
+    assert not real.startswith(msg) and not crypto.in_leakage_only()
+    with crypto.leakage_only():
+        stand_in = crypto.aead_encrypt(key, nonce, msg, ad)
+        assert stand_in.startswith(msg) and len(stand_in) == len(real)
+        assert crypto.aead_decrypt(key, nonce, stand_in, ad) == msg
+        for k, n, a in ((other, nonce, ad), (key, bytes([1]) * 12, ad), (key, nonce, b"x")):
+            with pytest.raises(crypto.IntegrityError):
+                crypto.aead_decrypt(k, n, stand_in, a)
+        hpke_key, wrong = crypto.HpkePrivateKey.generate(), crypto.HpkePrivateKey.generate()
+        sealed = crypto.hpke_seal(hpke_key.public_bytes(), bytes(1184), b"info")
+        assert len(sealed) == 1232 and crypto.hpke_open(hpke_key, sealed, b"info") == bytes(1184)
+        with pytest.raises(crypto.HpkeOpenError):
+            crypto.hpke_open(wrong, sealed, b"info")
+        signer = crypto.SigningKey.generate()
+        sig = signer.sign(b"m")
+        assert len(sig) == 64 and crypto.ed25519_verify(signer.public_bytes(), sig, b"m")
+        assert not crypto.ed25519_verify(signer.public_bytes(), sig, b"n")
+        assert not crypto.ed25519_verify(crypto.SigningKey.generate().public_bytes(), sig, b"m")
+    assert not crypto.in_leakage_only()  # restored
+    assert crypto.aead_encrypt(key, nonce, msg, ad) == real  # AES-GCM again
+
+
+def test_only_the_trace_generator_enters_leakage_only() -> None:
+    """The plaintext stand-ins live in crypto.py alone, and only the attack-trace generator
+    switches them on: every other path, deployment included, runs the real primitives."""
+    root = Path(__file__).resolve().parent.parent / "rangesse"
+    users = {
+        str(p.relative_to(root))
+        for p in root.rglob("*.py")
+        if "leakage_only()" in p.read_text() or "_PLAINTEXT" in p.read_text()
+    }
+    assert users == {"crypto.py", "eval/trace_export.py"}
+    assert "_PLAINTEXT" not in (root / "eval" / "trace_export.py").read_text()
+
+
+def test_leakage_run_never_reaches_the_real_primitives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leakage-only run makes no AES-GCM, HPKE or Ed25519 signing or verifying call (they
+    would raise here), and a real run does make them (so the mode switch is what decides)."""
+    from rangesse import crypto
+
+    calls = {"n": 0}
+
+    class Refuse:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            calls["n"] += 1
+            raise AssertionError("a real primitive was used")
+
+    settings, batching = AREAS["main"]
+    cfg = Config(test_mode=True, rng_seed=7, b_max=64, **batching)  # type: ignore[arg-type]
+    real_private = crypto.Ed25519PrivateKey.from_private_bytes
+
+    class NoSigning:
+        """A real Ed25519 key that refuses to sign."""
+
+        def __init__(self, raw: bytes) -> None:
+            self._key = real_private(raw)
+
+        def public_key(self) -> object:
+            return self._key.public_key()
+
+        def sign(self, message: bytes) -> bytes:
+            Refuse()
+            return b""
+
+    with monkeypatch.context() as m:
+        m.setattr(crypto, "AESGCM", Refuse)
+        m.setattr(crypto, "_HPKE_SUITE", Refuse)
+        # Registration still checks each vehicle's public key once (key validation, real in
+        # both modes); every other use of the public key class is a signature check
+        m.setattr(crypto, "check_ed25519_public_key", lambda key: None)
+        m.setattr(crypto.Ed25519PublicKey, "from_public_bytes", Refuse)
+        m.setattr(crypto.Ed25519PrivateKey, "from_private_bytes", NoSigning)
+        run_phase2(tmp_path / "leak", cfg, settings, 120.0, 6, 1, mode="leakage_only")
+        assert calls["n"] == 0
+        with pytest.raises(AssertionError, match="real primitive"):
+            run_phase2(tmp_path / "real", cfg, settings, 120.0, 6, 1, mode="real")
+    assert calls["n"] > 0
+
+
+def test_fetch_shuffles_depend_on_the_instant_only() -> None:
+    """Test mode: a fetch_unsent answer's order depends on (seed, RSU, instant): the same at
+    the same instant, whatever ran before; different at other instants or RSUs."""
+    from rangesse.sim.simulation import ClockSeededRandom
+
+    now = {"t": 10.0}
+    a = ClockSeededRandom(5, 1, lambda: now["t"])
+    b = ClockSeededRandom(5, 1, lambda: now["t"])
+    c = ClockSeededRandom(5, 2, lambda: now["t"])
+
+    def order(r: ClockSeededRandom) -> list[int]:
+        x = list(range(20))
+        r.shuffle(x)  # type: ignore[arg-type]
+        return x
+
+    first = order(a)
+    order(a)  # another call in between changes nothing at the same instant
+    assert order(a) == first == order(b) and order(c) != first
+    now["t"] = 10.5
+    assert order(a) != first

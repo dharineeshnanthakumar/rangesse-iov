@@ -42,7 +42,7 @@ from typing import Any
 import numpy as np
 from scipy.stats import t as student_t
 
-from rangesse.attacks import cache, publicdata, sampler, score
+from rangesse.attacks import cache, publicdata, sampler, score, vehicle
 from rangesse.attacks.order import run_a1
 from rangesse.attacks.prior import A1Prior, A2Prior
 from rangesse.attacks.rsu import run_a6a, run_a6b, run_a6c
@@ -524,6 +524,78 @@ def indexing(truth: score.Truth) -> dict[str, float]:
     return out
 
 
+def a3_public(p: Profile, settings: SimSettings, seed: int, work: Path) -> dict[str, Any]:
+    """A3's public calibration data from an independent simulation (seed + 3000): the speed
+    table, the per-road speeding rates, the fitted baseline P(speeding | road, m)
+    (SPEC-QUESTION 95) and, for the upper bound, the speed histogram per road type."""
+    visits = publicdata.simulated_visit_reports(
+        settings, p.prior_seconds, seed + 3000, work / f"cal{seed}"
+    )
+    calib = [(speed, road) for _, _, speed, road, _ in visits]
+    hist: dict[str, list[float]] = {}
+    for key in ("urban", "highway", "rare"):
+        counts = (
+            np.bincount([sp for sp, road in calib if key == "rare" or road == key], minlength=256)[
+                :256
+            ].astype(float)
+            + 1e-3
+        )
+        hist[key] = list(counts / counts.sum())
+    return {
+        "calib": calib,
+        "rates": publicdata.road_speeding_rates(calib),
+        "tables": publicdata.speeding_by_m(visits, settings.report_interval_s, sampler.WINDOW_S),
+        "hist": hist,
+    }
+
+
+def a3_stream_rows(
+    p: Profile,
+    seed: int,
+    nk: tuple[int, int],
+    s: Stream,
+    labels: dict[str, Any],
+    view: Any,
+    truth: score.Truth,
+    public: dict[str, Any],
+    settings: SimSettings,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """A3 on one stream of one (n_min, k_min) under both speeding definitions: the attack, the
+    fitted baseline and the upper bound, scored."""
+    assert s.workload is not None
+    wl = next(w for w in p.a3_workloads if workload_from(w, 1, 0, 256).name == s.workload.name)
+    thresholds = LIMIT_THRESHOLDS if wl == "realistic_limits" else ()
+    prior = A2Prior(
+        speed_quantiles=publicdata.quantile_table([v for v, _ in public["calib"]]),
+        prior_source=f"matched: independent simulation, seed {seed + 3000}",
+        workload_shape=f"{publicdata.WORKLOAD_SHAPE}; workload {wl}",
+        workload_touch_profile=publicdata.touch_profile(wl, seed + 4000),
+    )
+    a1 = run_a1(view, A1Prior(), (len(view.queries),), p.a1_time_cap_s, vehicle.MIN_ORDERED)
+    at = view.queries[-1].time
+    rows: list[dict[str, Any]] = []
+    bal_rows: list[dict[str, Any]] = []
+    granted: list[str] = []
+    for definition in ("limit", "rare"):
+        targets, balance = sampler.sample_targets(
+            truth, p.a3_targets, seed + 5, prior, settings.report_interval_s, nk[0], nk[1], at,
+            public["rates"], thresholds, definition=definition, speeding_tables=public["tables"],
+        )  # fmt: skip
+        bal_rows.append({**labels, "definition": definition, **balance})
+        if not targets:
+            continue
+        decisions = run_a3(view, a1, sampler.attack_inputs(targets))
+        upper = sampler.upper_bound(
+            truth, view, targets, public["hist"], live_only=s.fetch_policy == "live_only"
+        )
+        for r in score.score_a3(
+            decisions, [t.speeding for t in targets], [t.area_class for t in targets], upper
+        ):
+            rows.append({**labels, "definition": definition, **r, "indexes_capped": len(a1.capped)})
+        granted = granted or sorted(asdict(targets[0].prior))
+    return rows, bal_rows, granted
+
+
 def run_a3_area(p: Profile, seed: int, area: str, work: Path, traces: Path) -> dict[str, Any]:
     """One shared run per (area type, seed): a PCS per (n_min, k_min) fed by the same vehicles
     and RSUs (SPEC-QUESTION 94); each (n_min, k_min) is attacked from its own PCS's traces."""
@@ -553,10 +625,8 @@ def run_a3_area(p: Profile, seed: int, area: str, work: Path, traces: Path) -> d
             mode=p.mode,
         ),
     )
-    calib = publicdata.simulated_reports(
-        settings, p.prior_seconds, seed + 3000, work / f"cal{seed}"
-    )
-    rates = publicdata.road_speeding_rates(calib)
+    public = a3_public(p, settings, seed, work)
+    calib, rates = public["calib"], public["rates"]
     a3_rows, balance_rows, vpi_rows, idx_rows, a6a_rows, a6b_rows = [], [], [], [], [], []
     granted: list[str] = []
     for nk, cfg in zip(p.a3_nk, configs, strict=True):
@@ -579,7 +649,6 @@ def run_a3_area(p: Profile, seed: int, area: str, work: Path, traces: Path) -> d
             wl = next(
                 w for w in p.a3_workloads if workload_from(w, 1, 0, 256).name == s.workload.name
             )
-            thresholds = LIMIT_THRESHOLDS if wl == "realistic_limits" else ()
             prior = A2Prior(
                 speed_quantiles=publicdata.quantile_table([v for v, _ in calib]),
                 prior_source=f"matched: independent simulation, seed {seed + 3000}",
@@ -595,24 +664,12 @@ def run_a3_area(p: Profile, seed: int, area: str, work: Path, traces: Path) -> d
             if not view.queries:
                 progress(f"    {s.name}: no query reached the cloud")
                 continue
-            a1 = run_a1(view, A1Prior(), (len(view.queries),), p.a1_time_cap_s)
-            at = view.queries[-1].time
-            for definition in ("limit", "rare"):
-                targets, balance = sampler.sample_targets(
-                    truth, p.a3_targets, seed + 5, prior, settings.report_interval_s, nk[0],
-                    nk[1], at, rates, thresholds, definition=definition,
-                )  # fmt: skip
-                balance_rows.append({**labels, "definition": definition, **balance})
-                if not targets:
-                    continue
-                decisions = run_a3(view, a1, sampler.attack_inputs(targets))
-                for r in score.score_a3(
-                    decisions, [t.speeding for t in targets], [t.area_class for t in targets]
-                ):
-                    a3_rows.append(
-                        {**labels, "definition": definition, **r, "indexes_capped": len(a1.capped)}
-                    )
-                granted = granted or sorted(asdict(targets[0].prior))
+            rows, bal, granted_now = a3_stream_rows(
+                p, seed, nk, s, labels, view, truth, public, settings
+            )
+            a3_rows += rows
+            balance_rows += bal
+            granted = granted or granted_now
             if area == "main" and nk == p.a3_nk[0] and labels["variant"] == "main":
                 for rsu in sorted(base.glob("adversary/rsu_*")):
                     rid = int(rsu.name.split("_")[1])

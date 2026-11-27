@@ -15,7 +15,16 @@ from rangesse.attacks.views import NotAnAdversaryView, load_cloud_view, load_rsu
 
 PACKAGE = Path(prior.__file__).parent
 # Scoring and harness side: may read ground truth or run simulations; never imported by attacks
-SCORING_SIDE = {"score", "runner", "sampler", "publicdata", "cache", "a1final", "consistency"}
+SCORING_SIDE = {
+    "score",
+    "runner",
+    "sampler",
+    "publicdata",
+    "cache",
+    "a1final",
+    "consistency",
+    "a3rescore",
+}
 STDLIB_OK = {
     "__future__", "collections", "dataclasses", "itertools", "json", "math", "pathlib",
     "typing", "bisect", "functools", "heapq", "statistics", "re", "warnings", "gzip", "time",
@@ -85,7 +94,7 @@ ALLOWED = {
     "A3": {
         "area", "window_start_s", "window_end_s", "presence_s", "report_interval_s", "n_min",
         "k_min", "speeding_kmh", "road_speeding_rate", "index_ids", "speed_quantiles",
-        "workload_shape", "workload_touch_profile", "workload_thresholds",
+        "workload_shape", "workload_touch_profile", "workload_thresholds", "speeding_by_m",
     },
     "A6": {"rsu_id", "lat", "lon", "coverage_m", "roads", "neighbours"},
 }  # fmt: skip

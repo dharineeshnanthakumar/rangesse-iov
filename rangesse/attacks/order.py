@@ -150,6 +150,9 @@ class A1Result:
     time_cap_s: float | None = None
     # index_id -> {"at_query": queries seen when it was capped, "pq_seconds": time spent}
     capped: dict[str, dict[str, float]] = field(default_factory=dict)
+    # Each index's order after the last query, alive or not (run_a1's final_min_records): what
+    # the cloud learnt about an index before it was consolidated away (SPEC-QUESTION 97)
+    final: dict[str, IndexOrder] = field(default_factory=dict)
 
 
 # SPEC-QUESTION: 83  under live_only, a query with a past window fetches a non-interval set
@@ -158,9 +161,12 @@ def run_a1(
     prior: A1Prior,
     checkpoints: Sequence[int] = CHECKPOINTS,
     time_cap_s: float | None = None,
+    final_min_records: int | None = None,
 ) -> A1Result:
     """Rebuild each index's order from the queries, keeping the result for every index alive
-    at each checkpoint (the q-th query the cloud saw). ``time_cap_s``: see the module."""
+    at each checkpoint (the q-th query the cloud saw). ``time_cap_s``: see the module. With
+    ``final_min_records``, also every index of at least that many records that any query
+    fetched from, alive or not, after the last query (``A1Result.final``)."""
     own = attribute(view)
     universe = {i: sorted(rids) for i, rids in own.owner.items()}
     trees: dict[str, PQTree] = {}
@@ -187,6 +193,12 @@ def run_a1(
             result.checkpoints[seen] = _snapshot(
                 own, universe, trees, sets, q.time, set(result.capped)
             )
+    if final_min_records is not None:
+        ids = [i for i in sets if len(universe.get(i, [])) >= final_min_records]
+        result.final = {
+            o.index_id: o
+            for o in _snapshot(own, universe, trees, sets, 0.0, set(result.capped), ids)
+        }
     return result
 
 
@@ -197,9 +209,10 @@ def _snapshot(
     sets: dict[str, list[frozenset[str]]],
     t: float,
     capped: Collection[str] = (),
+    index_ids: Sequence[str] | None = None,
 ) -> list[IndexOrder]:
     out = []
-    for index_id in own.alive(t):
+    for index_id in own.alive(t) if index_ids is None else index_ids:
         members = universe.get(index_id, [])
         if not members:
             continue

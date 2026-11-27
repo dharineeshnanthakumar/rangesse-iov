@@ -13,6 +13,7 @@ from __future__ import annotations
 import bisect
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -91,10 +92,14 @@ def sample_targets(
     thresholds: tuple[int, ...],
     worst_case: bool = True,
     definition: str = "limit",
+    speeding_tables: dict[str, tuple[float, ...]] | None = None,
 ) -> tuple[list[Target], dict[str, float]]:
     """About ``count`` targets, half speeding where the data allows (stratified). ``at_s`` is
-    when the attacker decides (the last query the cloud saw): the indexes given are those
-    holding the area's records for W at that time. ``road_rates``: the public share of
+    when the attacker decides (the last query the cloud saw): the indexes given are every
+    index that held the area's records for W at any time up to then, including ones later
+    consolidated (SPEC-QUESTION 97). ``speeding_tables``: the fitted baseline's
+    P(speeding | m bin) per road type and for "rare" (SPEC-QUESTION 95). ``road_rates``: the
+    public share of
     records over the limit per road type (and under "rare", for >= 100 km/h). Returns the
     targets and how balanced they could be, with the natural speeding rate."""
     gen = np.random.default_rng(seed)
@@ -116,7 +121,7 @@ def sample_targets(
     alive = [
         (i["index_id"], i["region_id"], frozenset(i["rids"]))
         for i in truth.raw.get("indexes", [])
-        if i["first_seen"] <= at_s and (i["gone"] is None or i["gone"] > at_s)
+        if i["first_seen"] <= at_s
     ]
     region_times: dict[int, list[float]] = {}
     region_rids: dict[int, list[str]] = {}
@@ -163,6 +168,7 @@ def sample_targets(
             k_min=k_min,
             speeding_kmh=limit,
             road_speeding_rate=rate,
+            speeding_by_m=(speeding_tables or {}).get("rare" if definition == "rare" else road, ()),
             index_ids=index_ids if worst_case else None,
             speed_quantiles=speed_prior.speed_quantiles,
             workload_shape=speed_prior.workload_shape,
@@ -196,3 +202,69 @@ def sample_targets(
 def attack_inputs(targets: Sequence[Target]) -> list[A3Prior]:
     """What goes to the attack: the priors, nothing else."""
     return [t.prior for t in targets]
+
+
+def upper_bound(
+    truth: Truth,
+    view: Any,
+    targets: Sequence[Target],
+    speed_hist: dict[str, Sequence[float]],
+    live_only: bool,
+) -> list[float]:
+    """The ceiling (scoring side, SPEC-QUESTION 97): an attacker that knows which indexes held
+    V's records and each query's range and what it returned. Each record's possible speeds are
+    narrowed by every query that searched an index holding it (returned: inside the range; not
+    returned while live and in the query's time window, under live_only: outside it); P(over
+    the limit) is the public speed histogram of the road type within them, and the records in
+    W of V's indexes are pooled: P = 1 - prod(1 - P_r)."""
+    import numpy as np
+
+    rec = {r["rid"]: r for r in truth.raw["records"]}
+    idx_rids = {i["index_id"]: set(i["rids"]) for i in truth.raw.get("indexes", [])}
+    by_query = {q["adversary_query"]: q for q in truth.raw["queries"]
+                if q.get("adversary_query") is not None}  # fmt: skip
+    feas: dict[str, Any] = {}
+    for k, q in enumerate(view.queries):
+        t = by_query[k]
+        rng = np.zeros(256, bool)
+        rng[t["lo"] : min(t["hi"], 255) + 1] = True
+        fetched = set(q.fetched_rids)
+        for i in q.index_ids:
+            for r in idx_rids.get(i, ()):
+                if r in fetched:
+                    feas[r] = feas.get(r, np.ones(256, bool)) & rng
+                elif live_only and r in rec:
+                    x = rec[r]
+                    live = x["valid_from"] <= q.time and (
+                        x["valid_to"] is None or q.time < x["valid_to"]
+                    )
+                    in_t = (t["t1"] is None or x["ts"] >= t["t1"]) and (
+                        t["t2"] is None or x["ts"] <= t["t2"]
+                    )
+                    if live and in_t:
+                        feas[r] = feas.get(r, np.ones(256, bool)) & ~rng
+    hist = {k: np.asarray(v, float) for k, v in speed_hist.items()}
+    out = []
+    for tgt in targets:
+        w0, w1 = tgt.prior.window_start_s, tgt.prior.window_end_s
+        mine = {r["rid"] for r in truth.raw["records"]
+                if r.get("vid") == tgt.vid and r.get("region_id") == tgt.region
+                and r.get("cause") == "insert" and w0 <= r["ts"] / 1000.0 <= w1}  # fmt: skip
+        pool = {r for i, s in idx_rids.items() if s & mine for r in s
+                if r in rec and w0 <= rec[r]["ts"] / 1000.0 <= w1}  # fmt: skip
+        road = "highway" if tgt.prior.speeding_kmh == LIMITS["highway"] else "urban"
+        h = (
+            hist["rare"]
+            if tgt.prior.speeding_kmh == SPEEDING_KMH and "rare" in hist
+            else hist[road]
+        )
+        limit = (
+            tgt.prior.speeding_kmh if tgt.prior.speeding_kmh != SPEEDING_KMH else SPEEDING_KMH - 1
+        )
+        q_not = 1.0
+        for r in pool:
+            f = h * feas.get(r, np.ones(256, bool))
+            total = f.sum()
+            q_not *= 1.0 - (f[limit + 1 :].sum() / total if total else 0.5)
+        out.append(1.0 - q_not)
+    return out

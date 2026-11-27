@@ -67,7 +67,8 @@ def test_quick_results_follow_section_8(quick: Path) -> None:
     a3 = rows(quick / "A3.csv")
     assert {r["definition"] for r in a3} == {"limit", "rare"}
     assert {r["area_type"] for r in a3} == {"main", "sparse"}
-    assert {"confident_negatives", "confident_negative_error_rate", "advantage"} <= set(a3[0])
+    assert {"upper_accuracy", "upper_auc", "baseline_auc", "advantage"} <= set(a3[0])
+    assert not any("confident_negative" in c for c in a3[0])
     a3meta = json.loads((quick / "A3.json").read_text())
     assert a3meta["limit_thresholds"] == [50, 100, 110, 120]
     assert "road_speeding_rate" in a3meta["a3_granted_fields"]
@@ -172,8 +173,9 @@ def test_speeding_definitions_and_rates() -> None:
     assert rates == {"urban": 0.5, "highway": 0.5, "rare": 0.25}
 
 
-def test_c_is_the_anchored_set_matched_to_the_limit() -> None:
-    """Nested threshold sets of sizes 8 (>= 50) and 4 (>= 100), both holding the top record."""
+def test_speeding_queries_ranked_against_the_limit() -> None:
+    """Nested threshold sets of sizes 8 (>= 50) and 4 (>= 100), both holding the top record:
+    each query is ranked among the thresholds, and a limit takes the queries at or above it."""
     rx = [f"r{i}" for i in range(10)]
     own = Ownership(owner={"X": set(rx)}, created={"X": 0.0})
     sets = (tuple(rx[2:]), tuple(rx[6:]))
@@ -186,10 +188,10 @@ def test_c_is_the_anchored_set_matched_to_the_limit() -> None:
     )  # fmt: skip
     a1 = A1Result(A1Prior(), own, 2, {2: [o]})
     ev = _Evidence(CloudView({}, queries, ()), a1, a3_prior(("X",), 50.0))
-    assert ev.c_of("X", 50, (50, 100, 110, 120)) == 8
-    assert ev.c_of("X", 100, (50, 100, 110, 120)) == 4
-    assert ev.c_of("X", 120, (50, 100, 110, 120)) == 4  # fewer sizes than thresholds: the last
-    assert ev.c_of("X", 100, ()) == 8  # no thresholds: the largest
+    assert ev.flagged(50, (50, 100, 110, 120))["X"] == set(rx[2:])  # >= 50 and >= 100 sets
+    assert ev.flagged(100, (50, 100, 110, 120))["X"] == set(rx[6:])  # the >= 100 set only
+    assert ev.flagged(120, (50, 100, 110, 120)) == {}  # no set ranks that high here
+    assert ev.flagged(100, ())["X"] == set(rx[2:])  # no thresholds: every anchored set
 
 
 # --- Occupancy and vehicles per index (#93) ------------------------------------------------

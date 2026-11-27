@@ -691,7 +691,7 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     (`rangesse/crypto.py`, `rangesse/eval/trace_export.py`, `rangesse/sim/simulation.py`,
     `rangesse/rsu/state.py`, `rangesse/rsu/node.py`, `rangesse/attacks/runner.py`,
     `rangesse/attacks/cache.py`, `rangesse/attacks/order.py`)
-95. **[Open]** **A3's baseline predicts the wrong way round (A §5, #88, #91).** The baseline is
+95. **[Resolved]** **A3's baseline predicts the wrong way round (A §5, #88, #91).** The baseline is
     P = 1 - (1 - p)^m, with m = V's presence / report interval. It assumes that more records mean more
     chances to speed. In the simulation it is the other way round: a fast vehicle crosses an area in
     fewer reports.
@@ -705,7 +705,15 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
       - (c) leave as is, and report AUC as well as accuracy.
     - *Reading for now:* none; A3 is withheld from RESULTS.md until decided (A3_DIAGNOSTIC.md).
     (`rangesse/attacks/vehicle.py`, `rangesse/attacks/sampler.py`)
-96. **[Open]** **Confident negatives don't fit the default I1 mode (A §5, #89).** The rule needs "a speeding
+    *Resolution:* (b), a fitted baseline. It is P(a visit speeds | its road type, its m bin), taken from
+    the public calibration simulation.
+    - **How the visits are formed:** one vehicle's run of reports at one RSU, cut into 300 s windows.
+      m = presence / report interval.
+    - **Bins:** `vehicle.M_BINS`, with each bin smoothed towards the road type's overall rate.
+    - **Reported:** accuracy and AUC for both the attack and the baseline.
+    - **New prior field:** `A3Prior.speeding_by_m`.
+    (`rangesse/attacks/publicdata.py` `speeding_by_m`, `rangesse/attacks/vehicle.py`)
+96. **[Resolved]** **Confident negatives don't fit the default I1 mode (A §5, #89).** The rule needs "a speeding
     query searched V's index and fetched nothing from it". With `i1_mode = "local"`, the default, the
     client reads each index's C array and does not search an index with no records in range
     (`index.py` `query_index`), so the cloud never sees a search come back empty.
@@ -722,7 +730,13 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
       - (b) drop them under local mode;
       - (c) restate the rule as "not searched", with the knowledge it needs added to A3Prior.
     (`rangesse/attacks/vehicle.py` `_Evidence`)
-97. **[Open]** **Which indexes A3's worst case gives, and pooling over the area (A §5, #70, #71).** The
+    *Resolution:* (b), confident negatives are dropped.
+    - **Local I1 mode:** no search returns empty, so inference from an empty response doesn't apply.
+    - **Past windows:** the rule is unsound, because an empty fetch may come from the query's time
+      window, which the attacker cannot see.
+    - **What changes:** A3 makes no confident-negative call, and the scores have no
+      confident-negative columns.
+97. **[Resolved]** **Which indexes A3's worst case gives, and pooling over the area (A §5, #70, #71).** The
     sampler gives the indexes that hold the area's W records *when the attacker decides*, at the last
     query. By then those are large consolidated indexes. In sparse (1, 1), 1.2 indexes per target hold
     about 505 records, against V's ~14. The query evidence on V's small level-0 index, gathered while it
@@ -747,3 +761,24 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
         cloud);
       - (c) keep the end-of-run reading and report the upper bound beside it.
     (`rangesse/attacks/sampler.py` `sample_targets`, `rangesse/attacks/vehicle.py` `run_a3`)
+    *Resolution:* (a), plus presence overlap. The attacker uses only cloud-logged information and the
+    public prior. The upper bound is reported beside it as the ceiling.
+    - **Indexes given:** every index that held the area's records for W at any time up to the
+      decision, including those later consolidated.
+    - **Each index's own evidence:** n_i is the index's records whose upload the cloud logged within
+      [W start, W end + the public batching delay + two report intervals]. c_i is those of them that
+      a speeding query fetched. P_i is hypergeometric with m_i = min(m, n_i).
+    - **Combining:** weighted by n_i (presence overlap) over V's candidate indexes.
+    - **Upper bound:** knows V's indexes and each query's range and result (scoring side,
+      `sampler.upper_bound`).
+    - **Reading added in implementation: how a speeding query is classified.** A1's oriented order
+      gave the true high end in only 20% of indexes (sparse (1, 1)). So an index's high end is its
+      most fetched record, with ties broken by the oriented order. That record is truly the fastest
+      in 65%.
+    - **The rest of the classification:** a query is a speeding query for V's limit when it is
+      anchored at that end in most of the indexes of at least 5 records it fetched from, and its
+      median anchored-set rank reaches V's limit among the thresholds. The class applies to every
+      index the query fetched from, small ones included.
+    - **A1 support:** A1 keeps each index's final order (`run_a1(..., final_min_records)`) so that
+      consolidated indexes still have one.
+    (`rangesse/attacks/vehicle.py`, `rangesse/attacks/sampler.py`, `rangesse/attacks/order.py`)

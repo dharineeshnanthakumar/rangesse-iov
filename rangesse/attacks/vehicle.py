@@ -1,27 +1,32 @@
-"""A3: per-vehicle inference (A §5, v0.1.1 rule, SPEC-QUESTION 70): was a target vehicle V,
-known to have been in area R during window W, speeding?
+"""A3: per-vehicle inference (A §5, SPEC-QUESTION 70, 95-97): was a target vehicle V, known
+to have been in area R during window W, speeding?
 
-For each index the attacker is told holds R's records for W (the worst-case knowledge), it
-takes A1's hybrid order at the last query it saw, oriented by A2's workload-fit rule, so the
-last record is the high-speed end. A fetch set is anchored at the high end when it holds that
-record (SPEC-QUESTION 89).
+The attacker is given (worst case) every index that held R's records for W at any time up to
+its decision, including indexes later consolidated away (SPEC-QUESTION 97). It reads only its
+cloud view (the queries' fetch sets, the uploads and their times) and the public prior.
 
-1. Confident negative (formerly "certain negative"; it is exact only without past windows,
-   SPEC-QUESTION 89). A query is a speeding query when one of its fetch sets, in any index, is
-   anchored at the high end. If such a query searched V's index and fetched nothing from it,
-   P(V speeding) = 0.
-2. Otherwise, c (the records over V's road limit in V's indexes) comes from each index's
-   anchored sets (SPEC-QUESTION 91): the workload's threshold queries ("speed >= x", known from
-   its shape) give nested anchored sets, so the distinct anchored set sizes, largest first, are
-   matched to the thresholds, lowest first, and c is the size matched to V's limit (the last
-   size when there are fewer sizes than thresholds; the largest when the workload has no
-   thresholds). Summed over V's indexes; n is their records. With m = V's expected records in W
-   (its presence / the public report interval, at least one),
-   P = 1 - C(n - c, m) / C(n, m): the chance that one of V's m records is among the c.
-3. Guess "speeding" when P > 0.5; P is the score.
+1. Speeding queries. A query is a speeding query for V's limit when, in the indexes of at least
+   ``MIN_ORDERED`` records, its fetch sets are anchored at the high-speed end (the index's most
+   fetched record, ties broken by A1's order oriented by A2's workload-fit rule), in most of
+   them, and
+   its anchored-set size ranks it at or above V's limit among the workload's thresholds
+   ("speed >= x", nested anchored sets, SPEC-QUESTION 91). The class is the query's, so it
+   applies to every index the query fetched from, small ones included.
+2. Each index's own evidence. For index i, the records in V's window are those whose upload
+   the cloud logged within [W start, W end + lag] (lag: the public batching delay plus two
+   report intervals); n_i of them, c_i of which a speeding query fetched. With
+   m_i = min(m, n_i), m = V's expected records in W (presence / report interval),
+   P_i = 1 - C(n_i - c_i, m_i) / C(n_i, m_i).
+3. Combined over V's candidate indexes by presence overlap: P = sum n_i P_i / sum n_i over the
+   indexes with n_i > 0 (the prior's baseline when none has).
+4. Guess "speeding" when P > 0.5.
 
-The no-leakage baseline, with the same prior knowledge: each of V's m records is over its
-limit with the public rate p for V's road type, so P = 1 - (1 - p) ** m.
+No confident negatives (SPEC-QUESTION 96): under local I1 mode a query never searches an index
+with nothing in range, so no search returns empty, and with past windows an empty fetch is
+unsound evidence.
+
+The baseline, with the same prior knowledge: P(speeding | V's road type, m), fitted on the
+public calibration simulation (SPEC-QUESTION 95).
 """
 
 from __future__ import annotations
@@ -36,14 +41,22 @@ from rangesse.attacks.prior import A3Prior
 from rangesse.attacks.values import interval_estimates, workload_fit_reverse
 from rangesse.attacks.views import CloudView
 
+MIN_ORDERED = 5  # records an index needs for its order to classify queries
+# The fitted baseline's bins of m, V's expected records in W (SPEC-QUESTION 95): lower edges,
+# the last bin open
+M_BINS = (1, 3, 6, 10, 15, 20, 30, 45)
+
+
+def m_bin(m: int) -> int:
+    return max(k for k, lo in enumerate(M_BINS) if m >= lo) if m >= 1 else 0
+
 
 @dataclass(frozen=True)
 class A3Decision:
     area: str
     probability: float
     guess: bool
-    confident_negative: bool
-    indexes_known: int  # how many of the given indexes the attacker had an order for
+    indexes_known: int  # given indexes with records in V's window
     n: int
     c: int
     m: int
@@ -64,66 +77,111 @@ def hypergeometric_any(n: int, c: int, m: int) -> float:
     return 1.0 - math.exp(_log_comb(n - c, m) - _log_comb(n, m))
 
 
+def baseline_probability(p: A3Prior, m: int) -> float:
+    table = p.speeding_by_m
+    return table[m_bin(m)] if table else 1.0 - (1.0 - p.road_speeding_rate) ** m
+
+
 class _Evidence:
     """What the attacker reads once from its view, for every target."""
 
     def __init__(self, view: CloudView, a1: A1Result, prior: A3Prior) -> None:
+        own = a1.ownership
         last = max(a1.checkpoints) if a1.checkpoints else None
-        self.orders: dict[str, IndexOrder] = (
-            {o.index_id: o for o in a1.checkpoints[last]} if last is not None else {}
-        )
-        self.top: dict[str, str] = {}
+        orders: dict[str, IndexOrder] = dict(a1.final)
+        if last is not None:
+            orders.update({o.index_id: o for o in a1.checkpoints[last]})
+        # The high-speed end of each index: its most fetched record (a threshold query
+        # "speed >= x" fetches every record at or over x, so the fastest record is in every
+        # threshold set below it), ties broken by the end of A1's order that A2's workload-fit
+        # rule calls high (SPEC-QUESTION 97: A1's orientation alone is right too rarely)
         table, profile = prior.speed_quantiles, prior.workload_touch_profile
-        for i, o in self.orders.items():
-            if not o.hybrid:
+        self.top: dict[str, str] = {}
+        for i, o in orders.items():
+            if not o.hybrid or len(o.hybrid) < MIN_ORDERED:
                 continue
             n = len(o.hybrid)
             forward = interval_estimates(o.hybrid, o.hybrid_span, table)
             mirrored = {r: (n - 1 - hi, n - 1 - lo) for r, (lo, hi) in o.hybrid_span.items()}
             backward = interval_estimates(o.hybrid[::-1], mirrored, table)[::-1]
             reverse = workload_fit_reverse(forward, backward, o.hybrid, o.touches, profile)
-            self.top[i] = o.hybrid[0] if reverse else o.hybrid[-1]
-        own = a1.ownership
-        self.sets: dict[str, list[frozenset[str]]] = {}
-        self.empty: dict[str, int] = {}  # index -> speeding queries that fetched nothing from it
+            rank = {r: k for k, r in enumerate(o.hybrid[::-1] if reverse else o.hybrid)}
+            self.top[i] = max(o.hybrid, key=lambda r: (o.touches.get(r, 0), rank[r]))
+        # Each index's distinct anchored set sizes, largest first (nested threshold sets)
+        self.parts: list[dict[str, frozenset[str]]] = []
+        anchored: dict[str, set[int]] = {}
         for q in view.queries:
             parts = split_fetch(q.fetched_rids, q.index_ids, own)
+            self.parts.append(parts)
             for i, s in parts.items():
-                self.sets.setdefault(i, []).append(s)
-            speeding = any(self.top.get(i) in s for i, s in parts.items())
-            if speeding:
-                for i in q.index_ids:
-                    if i not in parts:
-                        self.empty[i] = self.empty.get(i, 0) + 1
-        self.size = {i: len(rids) for i, rids in own.owner.items()}
+                if self.top.get(i) in s:
+                    anchored.setdefault(i, set()).add(len(s))
+        self.sizes = {i: sorted(v, reverse=True) for i, v in anchored.items()}
+        # Each query's rank among the thresholds: the median over the ordered indexes where it
+        # is anchored, when it is anchored in most of the ordered indexes it fetched from
+        self.rank: list[int | None] = []
+        for parts in self.parts:
+            ordered = [i for i in parts if i in self.top]
+            hits = [i for i in ordered if self.top[i] in parts[i]]
+            if not ordered or 2 * len(hits) <= len(ordered):
+                self.rank.append(None)
+                continue
+            ranks = sorted(self.sizes[i].index(len(parts[i])) for i in hits)
+            self.rank.append(ranks[len(ranks) // 2])
+        # Upload time of each rid (the cloud's log), and each index's rids
+        self.uploaded: dict[str, float] = {}
+        for e in view.events:
+            if e.call == "put_payloads":
+                for r in e.rids:
+                    self.uploaded.setdefault(r, e.time)
+        self.owner = own.owner
+        lag = float(view.public_parameters.get("delta_s", 60.0) or 60.0)
+        self.lag = lag
 
-    def c_of(self, index_id: str, limit: int, thresholds: Sequence[int]) -> int:
-        top = self.top.get(index_id)
-        sizes = sorted({len(s) for s in self.sets.get(index_id, []) if top in s}, reverse=True)
-        if not sizes:
-            return 0
-        rank = sum(1 for x in sorted(thresholds) if x < limit) if thresholds else 0
-        return min(sizes[min(rank, len(sizes) - 1)], self.size.get(index_id, 0))
+    def flagged(self, limit: int, thresholds: Sequence[int]) -> dict[str, set[str]]:
+        """Per index, the rids some speeding query for this limit fetched."""
+        need = sum(1 for x in sorted(thresholds) if x < limit) if thresholds else 0
+        out: dict[str, set[str]] = {}
+        for parts, rank in zip(self.parts, self.rank, strict=True):
+            if rank is None or rank < need:
+                continue
+            for i, s in parts.items():
+                out.setdefault(i, set()).update(s)
+        return out
 
 
 def run_a3(view: CloudView, a1: A1Result, priors: Sequence[A3Prior]) -> list[A3Decision]:
-    """One decision per target. ``a1`` is A1 run on the same view (attack output)."""
+    """One decision per target. ``a1`` is A1 run on the same view (attack output), with
+    ``final_min_records`` so that consolidated indexes keep their orders."""
     if not priors:
         return []
-    evidence = _Evidence(view, a1, priors[0])
+    ev = _Evidence(view, a1, priors[0])
+    cache: dict[tuple[int, tuple[int, ...]], dict[str, set[str]]] = {}
     out = []
     for p in priors:
         m = max(1, round(p.presence_s / p.report_interval_s))
-        baseline = 1.0 - (1.0 - p.road_speeding_rate) ** m
-        known = [i for i in (p.index_ids or ()) if i in evidence.size]
-        confident = any(evidence.empty.get(i, 0) > 0 for i in known)
-        n = sum(evidence.size[i] for i in known)
-        c = sum(evidence.c_of(i, p.speeding_kmh, p.workload_thresholds) for i in known)
-        if confident:
-            prob = 0.0
-        elif not known:
-            prob = baseline  # no index to read: no evidence beyond the prior
-        else:
-            prob = hypergeometric_any(n, c, m)
-        out.append(A3Decision(p.area, prob, prob > 0.5, confident, len(known), n, c, m, baseline))
+        baseline = baseline_probability(p, m)
+        key = (p.speeding_kmh, tuple(p.workload_thresholds))
+        if key not in cache:
+            cache[key] = ev.flagged(*key)
+        flagged = cache[key]
+        hi = p.window_end_s + ev.lag + 2 * p.report_interval_s
+        weight = total = 0.0
+        known = n_all = c_all = 0
+        for i in p.index_ids or ():
+            window = {
+                r for r in ev.owner.get(i, ())
+                if p.window_start_s <= ev.uploaded.get(r, -1.0) <= hi
+            }  # fmt: skip
+            if not window:
+                continue
+            c = len(window & flagged.get(i, set()))
+            n = len(window)
+            known += 1
+            n_all += n
+            c_all += c
+            weight += n
+            total += n * hypergeometric_any(n, c, min(m, n))
+        prob = total / weight if weight else baseline
+        out.append(A3Decision(p.area, prob, prob > 0.5, known, n_all, c_all, m, baseline))
     return out

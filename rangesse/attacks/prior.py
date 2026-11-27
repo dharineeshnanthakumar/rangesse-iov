@@ -61,7 +61,12 @@ class A3Prior(Prior):
     k_min: int
     speeding_kmh: int  # the posted limit of the road V was seen on (SPEC-QUESTION 91)
     road_speeding_rate: float  # public: the share of records over that road type's limit
-    index_ids: tuple[str, ...] | None  # worst case only: the indexes holding the area's records
+    # public (SPEC-QUESTION 95): P(a visit speeds | its m bin) for V's road type, fitted on the
+    # calibration simulation; bins publicdata.M_BINS
+    speeding_by_m: tuple[float, ...]
+    # worst case only: every index that held the area's records for W at any time up to the
+    # decision, including ones later consolidated (SPEC-QUESTION 97)
+    index_ids: tuple[str, ...] | None
     speed_quantiles: tuple[float, ...]
     workload_shape: str
     workload_touch_profile: tuple[float, ...]

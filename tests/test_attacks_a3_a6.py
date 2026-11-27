@@ -26,6 +26,7 @@ from rangesse.attacks.rsu import (
 from rangesse.attacks.vehicle import hypergeometric_any, run_a3
 from rangesse.attacks.views import (
     CloudView,
+    Event,
     Query,
     RsuEvent,
     RsuView,
@@ -55,7 +56,7 @@ def a3_prior(index_ids: tuple[str, ...] | None, presence_s: float) -> A3Prior:
     return A3Prior(
         area="area 1", window_start_s=0.0, window_end_s=300.0, presence_s=presence_s,
         report_interval_s=5.0, n_min=1, k_min=1, speeding_kmh=100, road_speeding_rate=0.0,
-        index_ids=index_ids, speed_quantiles=TABLE, workload_shape="test",
+        speeding_by_m=(), index_ids=index_ids, speed_quantiles=TABLE, workload_shape="test",
         workload_touch_profile=FLAT, workload_thresholds=(),
     )  # fmt: skip
 
@@ -86,7 +87,11 @@ def single_vehicle_world(
         )  # fmt: skip
 
     a1 = A1Result(A1Prior(), own, len(queries), {len(queries): [order("X", rx), order("Y", ry)]})
-    return CloudView({"x": 2}, queries, ()), a1
+    uploads = tuple(
+        Event(10.0, "put_payloads", None, None, tuple(rids), (), len(rids), None)
+        for rids in (rx, ry)
+    )  # both indexes' records reach the cloud inside V's window
+    return CloudView({"x": 2}, queries, uploads), a1
 
 
 def test_single_vehicle_index_gives_confident_inferences() -> None:
@@ -94,18 +99,34 @@ def test_single_vehicle_index_gives_confident_inferences() -> None:
     whose set reaches the high end: P = 1, confident and correct."""
     view, a1 = single_vehicle_world([("r8", "r9")], [("X",)])
     [d] = run_a3(view, a1, [a3_prior(("X",), presence_s=50.0)])  # m = 10 = n
-    assert d.probability == 1.0 and d.guess and not d.confident_negative
-    assert d.c == 2 and d.n == 10 and d.m == 10
+    assert d.probability == 1.0 and d.guess
+    assert d.c == 2 and d.n == 10 and d.m == 10 and d.indexes_known == 1
     assert d.baseline_probability == 0.0  # the prior has no speeding at all
     rows = score.score_a3([d], [True], ["quiet"])
     assert rows[0]["confident_correct_speeding"] == 1.0 and rows[0]["advantage"] == 1.0
 
 
-def test_empty_response_to_a_speeding_query_is_a_confident_negative() -> None:
-    """A query anchored at Y's high end also searched X and fetched nothing from it."""
-    view, a1 = single_vehicle_world([("y8", "y9"), ("r8", "r9")], [("Y", "X"), ("X",)])
+def test_no_confident_negatives() -> None:
+    """SPEC-QUESTION 96: an empty response is not evidence. A query anchored at Y's high end
+    that searched X and fetched nothing from it leaves X's c at 0; there is no confident
+    negative, only the index's own evidence (and the decision has no such field)."""
+    from rangesse.attacks.vehicle import A3Decision
+
+    assert "confident_negative" not in A3Decision.__dataclass_fields__
+    view, a1 = single_vehicle_world([("y8", "y9")], [("Y", "X")])
     [d] = run_a3(view, a1, [a3_prior(("X",), presence_s=50.0)])
-    assert d.confident_negative and d.probability == 0.0 and not d.guess
+    assert d.c == 0 and d.probability == 0.0
+    assert "confident_negatives" not in score.score_a3([d], [False], ["quiet"])[0]
+
+
+def test_records_outside_the_window_do_not_count() -> None:
+    """Presence overlap: an index whose records reached the cloud outside V's window (plus the
+    batching lag) carries no evidence for V; with none in the window, the baseline decides."""
+    view, a1 = single_vehicle_world([("r8", "r9")], [("X",)])
+    late = dataclasses.replace(a3_prior(("X",), presence_s=50.0), window_start_s=500.0,
+                               window_end_s=800.0)  # fmt: skip
+    [d] = run_a3(view, a1, [late])
+    assert d.indexes_known == 0 and d.probability == d.baseline_probability
 
 
 def test_no_known_index_falls_back_to_the_baseline() -> None:
@@ -283,6 +304,30 @@ def test_baseline_probability_uses_the_prior_rate() -> None:
     assert d.m == 2 and d.baseline_probability == pytest.approx(1 - 0.5**2)
 
 
+def test_fitted_baseline_reads_the_m_bin() -> None:
+    """SPEC-QUESTION 95: with a fitted table, the baseline is P(speeding | m bin)."""
+    from rangesse.attacks.vehicle import M_BINS, m_bin
+
+    table = tuple(0.1 * k for k in range(len(M_BINS)))
+    view, a1 = single_vehicle_world([("r8", "r9")], [("X",)])
+    for presence, m in ((10.0, 2), (50.0, 10), (300.0, 60)):
+        prior = dataclasses.replace(a3_prior(("X",), presence_s=presence), speeding_by_m=table)
+        [d] = run_a3(view, a1, [prior])
+        assert d.m == m and d.baseline_probability == pytest.approx(table[m_bin(m)])
+    assert m_bin(1) == 0 and m_bin(5) == 1 and m_bin(45) == len(M_BINS) - 1
+
+
+def test_speeding_by_m_is_fitted_on_visits() -> None:
+    """Visits are runs of one vehicle's reports at one RSU; m = presence / interval."""
+    reports = [("a", float(t), 60, "urban", 1) for t in range(0, 50, 5)]  # m = 10, speeding
+    reports += [("b", float(t), 30, "urban", 1) for t in range(0, 10, 5)]  # m = 2, not
+    table = publicdata.speeding_by_m(reports, 5.0, 300.0)
+    from rangesse.attacks.vehicle import m_bin
+
+    assert table["urban"][m_bin(10)] > table["urban"][m_bin(2)]
+    assert set(table) == {"urban", "highway", "rare"}
+
+
 def test_largest_anchored_set_is_c() -> None:
     """Two threshold-like sets reach the high end (sizes 2 and 4): c = 4; with n = 10 and
     m = 2, P = 1 - C(6, 2) / C(10, 2) = 2/3."""
@@ -314,6 +359,6 @@ def test_orientation_decides_the_high_end() -> None:
 def test_confidence_needs_095() -> None:
     from rangesse.attacks.vehicle import A3Decision
 
-    d = A3Decision("a", 0.7, True, False, 1, 10, 3, 2, 0.1)
+    d = A3Decision("a", 0.7, True, 1, 10, 3, 2, 0.1)
     row = score.score_a3([d], [True], ["quiet"])[0]
     assert row["accuracy"] == 1.0 and row["confident_correct_speeding"] == 0.0

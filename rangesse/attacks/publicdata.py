@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from rangesse.attacks.prior import A2Prior
+from rangesse.attacks.vehicle import M_BINS, m_bin
 from rangesse.datagen.speeds import generate
 
 TABLE = 1000  # quantile table entries
@@ -68,6 +69,72 @@ def simulated_reports(
     out = [(int(min(r.speed, 255)), r.road) for r in sim.reports]
     sim.close()
     shutil.rmtree(folder, ignore_errors=True)
+    return out
+
+
+def simulated_visit_reports(
+    settings: Any, seconds: float, seed: int, work: Path
+) -> list[tuple[str, float, int, str, int]]:
+    """(vid, time s, speed, road type, RSU) of every report of a simulation with these settings
+    and this seed (a fresh run, not the attacked one): the public calibration data."""
+    from rangesse.config import Config
+    from rangesse.sim.simulation import Simulation
+
+    folder = work / f"sim-{uuid.uuid4().hex[:8]}"
+    folder.mkdir(parents=True)
+    sim = Simulation(Config(), dataclasses.replace(settings, seed=seed), folder=folder)
+    sim.run(seconds)
+    out = [
+        (r.vid.hex(), r.ts / 1000.0, int(min(r.speed, 255)), r.road, int(r.rsu_id))
+        for r in sim.reports
+    ]
+    sim.close()
+    shutil.rmtree(folder, ignore_errors=True)
+    return out
+
+
+# A3's fitted baseline (SPEC-QUESTION 95): visits binned by m (vehicle.M_BINS)
+POSTED = {"urban": 50, "highway": 100}
+
+
+def speeding_by_m(
+    reports: Sequence[tuple[str, float, int, str, int]], interval_s: float, window_s: float
+) -> dict[str, tuple[float, ...]]:
+    """P(a visit is speeding | road type of its first record, m bin), from the calibration
+    simulation, for the per-road definition (keys "urban", "highway") and the ">= 100 km/h"
+    one ("rare"). A visit is a vehicle's run of reports at one RSU (gaps up to two intervals),
+    cut into windows of ``window_s``; m = its presence / the report interval. Each bin is
+    smoothed towards its road type's overall visit rate (two pseudo-visits)."""
+    runs: dict[tuple[str, int], list[list[tuple[float, int, str]]]] = {}
+    for vid, t, speed, road, rsu in sorted(reports):
+        visits = runs.setdefault((vid, rsu), [])
+        if visits and t - visits[-1][-1][0] <= 2 * interval_s:
+            visits[-1].append((t, speed, road))
+        else:
+            visits.append([(t, speed, road)])
+    counts: dict[str, list[list[int]]] = {
+        k: [[0, 0] for _ in M_BINS] for k in ("urban", "highway", "rare")
+    }
+    for visits in runs.values():
+        for visit in visits:
+            start = visit[0][0]
+            chunks: dict[int, list[tuple[float, int, str]]] = {}
+            for x in visit:
+                chunks.setdefault(int((x[0] - start) // window_s), []).append(x)
+            for xs in chunks.values():
+                m = max(1, round((xs[-1][0] - xs[0][0] + interval_s) / interval_s))
+                b = m_bin(m)
+                road = xs[0][2]
+                hit = any(sp > POSTED.get(rd, 50) for _, sp, rd in xs)
+                counts[road if road in POSTED else "urban"][b][0] += int(hit)
+                counts[road if road in POSTED else "urban"][b][1] += 1
+                counts["rare"][b][0] += int(any(sp >= 100 for _, sp, _ in xs))
+                counts["rare"][b][1] += 1
+    out = {}
+    for key, bins in counts.items():
+        k_all, n_all = sum(k for k, _ in bins), sum(n for _, n in bins)
+        rate = (k_all + 1) / (n_all + 2)
+        out[key] = tuple((k + 2 * rate) / (n + 2) for k, n in bins)
     return out
 
 

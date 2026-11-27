@@ -378,10 +378,14 @@ def auc(scores: Sequence[float], labels: Sequence[bool]) -> float:
 
 
 def score_a3(
-    decisions: Sequence[A3Decision], labels: Sequence[bool], classes: Sequence[str]
+    decisions: Sequence[A3Decision],
+    labels: Sequence[bool],
+    classes: Sequence[str],
+    upper: Sequence[float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Rows for all targets and per area class: accuracy, AUC and confident correct
-    inferences (SPEC-QUESTION 89), each against the prior-only baseline."""
+    """Rows for all targets and per area class: accuracy and AUC of the attack, of the fitted
+    baseline (SPEC-QUESTION 95) and of the upper bound (``upper``: its probabilities,
+    SPEC-QUESTION 97), and confident correct inferences (P >= 0.95 on a speeding target)."""
     rows = []
     for cls in ("all", "quiet", "busy"):
         idx = [i for i, c in enumerate(classes) if cls in ("all", c)]
@@ -393,43 +397,36 @@ def score_a3(
         base_acc = sum(
             1 for x, t in zip(d, y, strict=True) if (x.baseline_probability > 0.5) == t
         ) / len(d)
-        confident_speeding = sum(
-            1 for x, t in zip(d, y, strict=True) if x.probability >= 0.95 and t
-        ) / len(d)
-        confident_any = sum(
-            1
-            for x, t in zip(d, y, strict=True)
-            if (x.probability >= 0.95 and t) or (x.probability <= 0.05 and not t)
-        ) / len(d)
-        base_conf = sum(
-            1 for x, t in zip(d, y, strict=True) if x.baseline_probability >= 0.95 and t
-        ) / len(d)
-        confident = [(x, t) for x, t in zip(d, y, strict=True) if x.confident_negative]
-        rows.append(
-            {
-                "area_class": cls,
-                "targets": len(d),
-                "speeding_share": sum(y) / len(y),
-                "accuracy": acc,
-                "baseline_accuracy": base_acc,
-                "advantage": acc - base_acc,
-                "auc": auc([x.probability for x in d], y),
-                "baseline_auc": auc([x.baseline_probability for x in d], y),
-                "confident_correct_speeding": confident_speeding,
-                "baseline_confident_correct_speeding": base_conf,
-                "confident_correct_any": confident_any,
-                "confident_negatives": len(confident),
-                "confident_negative_error_rate": (
-                    sum(1 for _, t in confident if t) / len(confident) if confident else math.nan
-                ),
-                "mean_m": sum(x.m for x in d) / len(d),
-                "mean_n": sum(x.n for x in d) / len(d),
-            }
-        )
+        row: dict[str, Any] = {
+            "area_class": cls,
+            "targets": len(d),
+            "speeding_share": sum(y) / len(y),
+            "accuracy": acc,
+            "baseline_accuracy": base_acc,
+            "advantage": acc - base_acc,
+            "auc": auc([x.probability for x in d], y),
+            "baseline_auc": auc([x.baseline_probability for x in d], y),
+            "confident_correct_speeding": sum(
+                1 for x, t in zip(d, y, strict=True) if x.probability >= 0.95 and t
+            )
+            / len(d),
+            "baseline_confident_correct_speeding": sum(
+                1 for x, t in zip(d, y, strict=True) if x.baseline_probability >= 0.95 and t
+            )
+            / len(d),
+            "mean_m": sum(x.m for x in d) / len(d),
+            "mean_n": sum(x.n for x in d) / len(d),
+            "mean_indexes": sum(x.indexes_known for x in d) / len(d),
+        }
+        if upper is not None:
+            u = [upper[i] for i in idx]
+            row["upper_accuracy"] = sum(
+                1 for x, t in zip(u, y, strict=True) if (x > 0.5) == t
+            ) / len(d)
+            row["upper_auc"] = auc(u, y)
+        row["advantage_auc"] = row["auc"] - row["baseline_auc"]
+        rows.append(row)
     return rows
-
-
-# --- A6 (A §6) --------------------------------------------------------------------------------
 
 
 def report_speeds(truth: Truth) -> dict[str, int]:

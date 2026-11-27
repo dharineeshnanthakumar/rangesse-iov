@@ -118,11 +118,12 @@ def sample_targets(
     natural = sum(
         1 for xs in by_vid_region.values() for x in xs if is_speeding(x[1], x[3], definition)
     ) / max(1, sum(len(xs) for xs in by_vid_region.values()))
-    alive = [
-        (i["index_id"], i["region_id"], frozenset(i["rids"]))
-        for i in truth.raw.get("indexes", [])
-        if i["first_seen"] <= at_s
-    ]
+    # rid -> (index, region) of every index that held it by at_s (indexed by record)
+    held_by: dict[str, list[tuple[str, int]]] = {}
+    for i in truth.raw.get("indexes", []):
+        if i["first_seen"] <= at_s:
+            for r in i["rids"]:
+                held_by.setdefault(r, []).append((i["index_id"], i["region_id"]))
     region_times: dict[int, list[float]] = {}
     region_rids: dict[int, list[str]] = {}
     for (_vid, region), xs in sorted(by_vid_region.items()):
@@ -154,7 +155,7 @@ def sample_targets(
         a, b = bisect.bisect_left(times_r, w0), bisect.bisect_right(times_r, w1)
         area_rids = set(region_rids[v.region][a:b])
         index_ids = tuple(
-            sorted(i for i, region, rids in alive if region == v.region and area_rids & rids)
+            sorted({i for r in area_rids for i, region in held_by.get(r, ()) if region == v.region})
         )
         if not index_ids:
             continue  # the area's records for W were not on the cloud yet: nothing to attack
@@ -217,20 +218,37 @@ def upper_bound(
     returned while live and in the query's time window, under live_only: outside it); P(over
     the limit) is the public speed histogram of the road type within them, and the records in
     W of V's indexes are pooled: P = 1 - prod(1 - P_r)."""
-    import numpy as np
-
     rec = {r["rid"]: r for r in truth.raw["records"]}
     idx_rids = {i["index_id"]: set(i["rids"]) for i in truth.raw.get("indexes", [])}
+    # Indexed by record and by vehicle: the indexes holding each rid; each (vehicle, region)'s
+    # inserted records with their times
+    rid_idx: dict[str, list[str]] = {}
+    for i, rids in idx_rids.items():
+        for r in rids:
+            rid_idx.setdefault(r, []).append(i)
+    by_vr: dict[tuple[str, int], list[tuple[float, str]]] = {}
+    for r in truth.raw["records"]:
+        if r.get("cause") == "insert" and r.get("vid") is not None:
+            by_vr.setdefault((r["vid"], r["region_id"]), []).append((r["ts"] / 1000.0, r["rid"]))
+    pools: list[set[str]] = []
+    for tgt in targets:
+        w0, w1 = tgt.prior.window_start_s, tgt.prior.window_end_s
+        mine = {rid for t, rid in by_vr.get((tgt.vid, tgt.region), ()) if w0 <= t <= w1}
+        held = {i for r in mine for i in rid_idx.get(r, ())}
+        pools.append({r for i in held for r in idx_rids[i]
+                      if r in rec and w0 <= rec[r]["ts"] / 1000.0 <= w1})  # fmt: skip
+    needed = set().union(*pools) if pools else set()
+    idx_needed = {i: s & needed for i, s in idx_rids.items() if s & needed}
     by_query = {q["adversary_query"]: q for q in truth.raw["queries"]
                 if q.get("adversary_query") is not None}  # fmt: skip
-    feas: dict[str, Any] = {}
+    feas: dict[str, Any] = {}  # only the records some target's pool needs
     for k, q in enumerate(view.queries):
         t = by_query[k]
         rng = np.zeros(256, bool)
         rng[t["lo"] : min(t["hi"], 255) + 1] = True
         fetched = set(q.fetched_rids)
         for i in q.index_ids:
-            for r in idx_rids.get(i, ()):
+            for r in idx_needed.get(i, ()):
                 if r in fetched:
                     feas[r] = feas.get(r, np.ones(256, bool)) & rng
                 elif live_only and r in rec:
@@ -245,13 +263,7 @@ def upper_bound(
                         feas[r] = feas.get(r, np.ones(256, bool)) & ~rng
     hist = {k: np.asarray(v, float) for k, v in speed_hist.items()}
     out = []
-    for tgt in targets:
-        w0, w1 = tgt.prior.window_start_s, tgt.prior.window_end_s
-        mine = {r["rid"] for r in truth.raw["records"]
-                if r.get("vid") == tgt.vid and r.get("region_id") == tgt.region
-                and r.get("cause") == "insert" and w0 <= r["ts"] / 1000.0 <= w1}  # fmt: skip
-        pool = {r for i, s in idx_rids.items() if s & mine for r in s
-                if r in rec and w0 <= rec[r]["ts"] / 1000.0 <= w1}  # fmt: skip
+    for tgt, pool in zip(targets, pools, strict=True):
         road = "highway" if tgt.prior.speeding_kmh == LIMITS["highway"] else "urban"
         h = (
             hist["rare"]

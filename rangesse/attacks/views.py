@@ -7,6 +7,7 @@ refuses any path inside a ground-truth folder and any file that is not an advers
 
 from __future__ import annotations
 
+import gzip
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,10 +86,16 @@ class RsuView:
 
 
 def _resolve(folder: Path) -> Path:
+    """The view file in a folder: adversary_view.json, or its gzipped copy (a cached trace)."""
     path = Path(folder)
     if path.is_dir():
-        path = path / VIEW_FILE
-    if path.name != VIEW_FILE:
+        plain = path / VIEW_FILE
+        path = (
+            plain
+            if plain.exists() or not (path / f"{VIEW_FILE}.gz").exists()
+            else (path / f"{VIEW_FILE}.gz")
+        )
+    if path.name not in (VIEW_FILE, f"{VIEW_FILE}.gz"):
         raise NotAnAdversaryView(f"{path} is not an {VIEW_FILE}")
     if any("ground_truth" in part for part in path.resolve().parts):
         raise NotAnAdversaryView(f"{path} is inside a ground-truth folder")
@@ -97,7 +104,8 @@ def _resolve(folder: Path) -> Path:
 
 def _read(folder: Path, fmt: str) -> dict[str, Any]:
     path = _resolve(folder)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    raw = gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()
+    data = json.loads(raw.decode("utf-8"))
     if not isinstance(data, dict) or data.get("format") != fmt:
         raise NotAnAdversaryView(f"{path} is not a {fmt} file")
     return data

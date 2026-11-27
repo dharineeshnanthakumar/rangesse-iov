@@ -6,6 +6,7 @@ computes goes back into an attack.
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 from collections.abc import Iterable, Sequence
@@ -41,8 +42,10 @@ class Truth:
 def load_ground_truth(folder: Path) -> Truth:
     path = Path(folder)
     if path.is_dir():
-        path = path / GROUND_TRUTH_FILE
-    raw = json.loads(path.read_text(encoding="utf-8"))
+        plain = path / GROUND_TRUTH_FILE
+        path = plain if plain.exists() else path / f"{GROUND_TRUTH_FILE}.gz"
+    data = path.read_bytes()
+    raw = json.loads((gzip.decompress(data) if path.suffix == ".gz" else data).decode("utf-8"))
     speed: dict[str, int] = {}
     for r in raw["records"]:
         speed.setdefault(r["rid"], int(r["speed"]))

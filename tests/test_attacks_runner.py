@@ -217,3 +217,50 @@ def test_summary_mean_and_interval_over_seeds() -> None:
     assert out["w"]["seeds"] == 2 and out["w"]["n_ci95"] == 0.0
     assert out["v"]["seeds"] == 1 and out["v"]["n"] == 4.0
     assert out["v"]["tau"] != out["v"]["tau"]  # only NaN: NaN, not 0
+
+
+# --- Trace cache ------------------------------------------------------------------------------
+
+
+def test_trace_cache_reuses_gzips_and_records_a_manifest(tmp_path: Path) -> None:
+    from rangesse.attacks import cache
+    from rangesse.attacks.views import load_cloud_view
+
+    cfg = Config(n_min=4, k_min=2, b_max=32)
+    settings = SimSettings(rows=2, cols=2, vehicles=4, seed=2)
+    spec = {"kind": "test", "cfg": cfg, "settings": settings, "seconds": 60.0, "seed": 2}
+    calls: list[Path] = []
+
+    def generate(out: Path) -> None:
+        calls.append(out)
+        trace_export.run_phase2(out, cfg, settings, 60.0, 4, 2)
+
+    folder, hit = cache.cached(tmp_path, spec, generate)
+    assert not hit and len(calls) == 1
+    again, hit = cache.cached(tmp_path, spec, generate)
+    assert hit and again == folder and len(calls) == 1  # reused, not generated again
+    other, hit = cache.cached(tmp_path, {**spec, "seed": 3}, generate)
+    assert not hit and other != folder  # another scenario, another key
+    data = [p for p in folder.rglob("*") if p.suffix in (".json", ".jsonl")]
+    assert [p.name for p in data] == ["manifest.json"]  # all else gzipped
+    assert (folder / "adversary" / "cloud" / "adversary_view.json.gz").exists()
+    m = cache.manifest(folder)
+    assert m["spec"]["cfg"]["n_min"] == 4 and m["spec"]["settings"]["vehicles"] == 4
+    assert m["mode"] == "real" and "git_commit" in m and "generator_fingerprint" in m
+    # The loaders read the gzipped files
+    assert load_cloud_view(folder / "adversary" / "cloud").public_parameters
+    assert score.load_ground_truth(folder / "ground_truth").raw["records"]
+    assert not list(tmp_path.glob(".*partial"))  # no partial trace left behind
+
+
+def test_trace_cache_leaves_nothing_when_generation_fails(tmp_path: Path) -> None:
+    from rangesse.attacks import cache
+
+    def broken(out: Path) -> None:
+        out.mkdir(parents=True)
+        (out / "half.json").write_text("{}")
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError):
+        cache.cached(tmp_path, {"kind": "broken"}, broken)
+    assert list(tmp_path.iterdir()) == []

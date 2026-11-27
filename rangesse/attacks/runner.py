@@ -3,7 +3,7 @@ and write one CSV (per seed), one summary CSV (mean and 95% interval over seeds)
 metadata file per attack to results/attacks/.
 
     python -m rangesse.attacks.runner (--quick | --full | --estimate) [--out results/attacks]
-        [--only A1,A3,A6] [--work-dir DIR]
+        [--only A1,A3,A6] [--work-dir DIR] [--traces DIR]
 
 Harness side: it runs simulations and holds ground truth. Each attack gets only its adversary
 view and its prior object; scoring gets the attack's output and the ground truth.
@@ -37,7 +37,7 @@ from typing import Any
 
 import numpy as np
 
-from rangesse.attacks import publicdata, sampler, score
+from rangesse.attacks import cache, publicdata, sampler, score
 from rangesse.attacks.order import run_a1
 from rangesse.attacks.prior import A1Prior, A2Prior
 from rangesse.attacks.rsu import run_a6a, run_a6b, run_a6c
@@ -242,14 +242,47 @@ def _variant(stream: Stream) -> str:
     return "main"
 
 
+def stream_specs(streams: Sequence[Stream], queries: int, workload_seed: int) -> list[Any]:
+    """What a stream list is, for the trace cache's key."""
+    return [
+        {
+            "name": s.name,
+            "workload": None if s.workload is None else s.workload.name,
+            "queries": queries,
+            "workload_seed": workload_seed,
+            "fetch_policy": s.fetch_policy,
+            "past_windows": s.past_windows,
+            "route": s.route,
+        }
+        for s in streams
+    ]
+
+
+def trace(traces: Path, spec: dict[str, Any], generate: Any) -> Path:
+    """The cached trace of a scenario, generated first when it is not cached."""
+    folder, hit = cache.cached(traces, spec, generate)
+    progress(f"  trace {folder.name}: {'cached' if hit else 'generated'}")
+    return folder
+
+
 def run_a1a2(
-    p: Profile, seed: int, work: Path, meta: dict[str, Any]
+    p: Profile, seed: int, work: Path, meta: dict[str, Any], traces: Path
 ) -> tuple[list[dict[str, Any]], ...]:
     settings = SimSettings(rows=p.a1_grid, cols=p.a1_grid, vehicles=p.a1_vehicles, seed=seed)
     cfg = Config(n_min=p.a1_nk[0], k_min=p.a1_nk[1])
     streams = a1_streams(p, seed)
-    folder = work / f"a1_seed{seed}"
-    run_phase2(folder, cfg, settings, p.a1_seconds, p.a1_queries, seed, streams=streams)
+    spec = {
+        "kind": "A1A2", "cfg": cfg, "settings": settings, "seconds": p.a1_seconds,
+        "queries": p.a1_queries, "seed": seed,
+        "streams": stream_specs(streams, p.a1_queries, seed * 100 + 1),
+    }  # fmt: skip
+    folder = trace(
+        traces,
+        spec,
+        lambda out: run_phase2(
+            out, cfg, settings, p.a1_seconds, p.a1_queries, seed, streams=streams
+        ),
+    )
     priors: dict[tuple[str, str], A2Prior] = {}
     speeds = publicdata.simulated_speeds(settings, p.prior_seconds, seed + 1000, work)
     for wl in p.a1_workloads:
@@ -284,7 +317,6 @@ def run_a1a2(
     meta.setdefault("a2_priors", {})[str(seed)] = {
         f"{wl}/{name}": pr.to_metadata() for (wl, name), pr in priors.items()
     }
-    shutil.rmtree(folder, ignore_errors=True)
     return a1_rows, a2_rows, own_rows
 
 
@@ -345,14 +377,28 @@ def occupancy(truth: score.Truth, interval_s: float) -> dict[str, float]:
 
 
 def run_a3_setting(
-    p: Profile, seed: int, nk: tuple[int, int], area: str, work: Path, meta: dict[str, Any]
+    p: Profile,
+    seed: int,
+    nk: tuple[int, int],
+    area: str,
+    work: Path,
+    meta: dict[str, Any],
+    traces: Path,
 ) -> tuple[list[dict[str, Any]], ...]:
     grid_side, vehicles, seconds, delta = p.a3_main if area == "main" else p.a3_sparse
     settings = SimSettings(rows=grid_side, cols=grid_side, vehicles=vehicles, seed=seed)
     cfg = Config(n_min=nk[0], k_min=nk[1], delta_s=delta, b_max=max(Config().b_max, nk[0]))
     streams = a3_streams(p, seed)
-    folder = work / f"a3_seed{seed}_{area}_{nk[0]}_{nk[1]}"
-    run_phase2(folder, cfg, settings, seconds, p.a3_queries, seed, streams=streams)
+    spec = {
+        "kind": "A3", "area": area, "cfg": cfg, "settings": settings, "seconds": seconds,
+        "queries": p.a3_queries, "seed": seed,
+        "streams": stream_specs(streams, p.a3_queries, seed * 100 + 3),
+    }  # fmt: skip
+    folder = trace(
+        traces,
+        spec,
+        lambda out: run_phase2(out, cfg, settings, seconds, p.a3_queries, seed, streams=streams),
+    )
     setting = {"seed": seed, "n_min": nk[0], "k_min": nk[1], "area_type": area}
     first = score.load_ground_truth(folder / streams[0].name / "ground_truth")
     vpi = {**setting, **score.vehicles_per_index_summary(score.vehicles_per_index(first))}
@@ -407,14 +453,16 @@ def run_a3_setting(
                 a6b_rows.append({"seed": seed, "workload": wl, "fetch_policy": s.fetch_policy,
                                  **score.score_a6b(rid, run_a6b(rview), truth)})  # fmt: skip
     meta.setdefault("a3_rates", {})[f"{seed}/{area}/{nk}"] = rates
-    shutil.rmtree(folder, ignore_errors=True)
     return a3_rows, balance_rows, [vpi], a6a_rows, a6b_rows
 
 
-def run_a6c_fleet(p: Profile, seed: int, fleet: int, work: Path) -> list[dict[str, Any]]:
+def run_a6c_fleet(p: Profile, seed: int, fleet: int, traces: Path) -> list[dict[str, Any]]:
     settings = SimSettings(rows=p.a6c_grid, cols=p.a6c_grid, vehicles=fleet, seed=seed)
-    folder = work / f"a6c_seed{seed}_{fleet}"
-    run_phase2(folder, Config(), settings, p.a6c_seconds, 10, seed)
+    spec = {"kind": "A6c", "cfg": Config(), "settings": settings, "seconds": p.a6c_seconds,
+            "queries": 10, "seed": seed}  # fmt: skip
+    folder = trace(
+        traces, spec, lambda out: run_phase2(out, Config(), settings, p.a6c_seconds, 10, seed)
+    )
     truth = score.load_ground_truth(folder / "ground_truth")
     views = {int(d.name.split("_")[1]): load_rsu_view(d) for d in folder.glob("adversary/rsu_*")}
     sites = {r["rsu_id"]: (r["lat"], r["lon"]) for r in truth.raw["rsus"]}
@@ -432,7 +480,6 @@ def run_a6c_fleet(p: Profile, seed: int, fleet: int, work: Path) -> list[dict[st
             total += r["links_scored"]
             right += r["accuracy"] * r["links_scored"]
             rand += r["random_baseline"] * r["links_scored"]
-    shutil.rmtree(folder, ignore_errors=True)
     return [
         {
             "seed": seed,
@@ -569,7 +616,8 @@ def main(argv: list[str] | None = None) -> int:
     which.add_argument("--estimate", action="store_true", help="print the planned work for --full")
     ap.add_argument("--out", default="results/attacks")
     ap.add_argument("--only", default="A1,A3,A6", help="A1 (with A2), A3 (with A6a, A6b), A6 (A6c)")
-    ap.add_argument("--work-dir", help="scratch space for traces (default OUT/tmp)")
+    ap.add_argument("--work-dir", help="scratch space for prior simulations (default OUT/tmp)")
+    ap.add_argument("--traces", help="trace cache (default OUT/traces)")
     args = ap.parse_args(argv)
     if args.estimate:
         print(json.dumps(estimate(FULL), indent=2))
@@ -577,6 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     p = QUICK if args.quick else FULL
     out = Path(args.out)
     work = Path(args.work_dir) if args.work_dir else out / "tmp"
+    traces = Path(args.traces) if args.traces else out / "traces"
     work.mkdir(parents=True, exist_ok=True)
     only = {x.strip().upper() for x in args.only.split(",")}
     started = time.time()
@@ -604,7 +653,7 @@ def main(argv: list[str] | None = None) -> int:
         meta: dict[str, Any] = {"granted_A1": A1Prior().to_metadata()}
         a1, a2, own = [], [], []
         for seed in p.seeds:
-            r1, r2, ro = run_a1a2(p, seed, work, meta)
+            r1, r2, ro = run_a1a2(p, seed, work, meta, traces)
             a1 += r1
             a2 += r2
             own += ro
@@ -627,7 +676,7 @@ def main(argv: list[str] | None = None) -> int:
         for seed in p.seeds:
             for area in ("main", "sparse"):
                 for nk in p.a3_nk:
-                    r = run_a3_setting(p, seed, nk, area, work, meta)
+                    r = run_a3_setting(p, seed, nk, area, work, meta, traces)
                     a3 += r[0]
                     bal += r[1]
                     vpi += r[2]
@@ -658,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
         rows = []
         for seed in p.seeds:
             for fleet in p.a6c_fleets:
-                rows += run_a6c_fleet(p, seed, fleet, work)
+                rows += run_a6c_fleet(p, seed, fleet, traces)
         finish("A6c", rows, ("vehicles",), {"label": "collusion experiment (A §6, A6c)"})
     shutil.rmtree(work, ignore_errors=True)
     progress(f"done in {(time.time() - started) / 60:.1f} min; results in {out}/")

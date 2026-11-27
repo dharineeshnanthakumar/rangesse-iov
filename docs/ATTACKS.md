@@ -1,4 +1,4 @@
-# Attack Evaluation Specification (v0.1.4)
+# Attack Evaluation Specification (v0.1.5)
 
 Nov 26, 2026 · @Saran Prithvick
 
@@ -121,7 +121,7 @@ k_min matters through the evidence. In a single-vehicle index, all n records are
 **Grid**
 
 - (n_min, k_min) ∈ {(1, 1), (16, 3), (64, 5), (256, 10)}. (1, 1) is the scheme without the rule.
-- Area types: busy and quiet (vehicles per RSU, as in E6), and sparse (at most 2 vehicles present per region at any time, Delta = 10 s), the scenario where a single vehicle can fill an index. Before attacking, report the distribution of distinct vehicles per index for every setting (#88).
+- Area types: busy and quiet (vehicles per RSU, as in E6), and sparse (6 vehicles on a 6 × 6 grid, Delta = 10 s, runs of about 25,000 s, so that few vehicles are present at once but different vehicles pass over time; the measured occupancy is reported) (#93), the scenario where a single vehicle can fill an index. Before attacking, report the distribution of distinct vehicles per index for every setting (#88).
 - Workloads: realistic (threshold queries), uniform, and fixed width 10 km/h.
 - Fetch policy `all_l2` and `live_only`.
 - About 500 targets per setting: random (vehicle, area, window) triples, half of them speeding where the data allows. The data generator is not changed. Targets are sampled stratified, about half speeding and half not, with at least 200 positives per setting, drawn from longer runs or more vehicles; the natural speeding rate is reported. A "rare speeding" variant keeps the ≥ 100 km/h definition (#87, #88). Report how balanced the targets could be. Each simulation (n_min, k_min, area type, seed) is reused for every workload and fetch policy, since those only change how the PCS is queried: 40 simulations in total.
@@ -191,7 +191,7 @@ Every experiment is generated, attacked and scored by one runner, so a result ca
 
 **Query workloads** (from `eval/workloads.py`): uniform ranges; fixed widths 1, 5, 10, 20 and 50 km/h; realistic thresholds and speed-limit bands. Query counts: 10, 30, 100, 300, 1,000, 3,000 and 10,000.
 
-**Repetition:** 5 seeds per setting; report the mean and a 95% interval.
+**Repetition:** 5 seeds (3 for A1/A2) per setting; report the mean and a 95% interval.
 
 **Outputs**
 
@@ -230,3 +230,5 @@ v0.1.2: neutral P-node layout for the PQ figures and a hybrid order for A2 and A
 v0.1.3: never-fetched records get the prior median (#85); interval-averaged quantile matching as A2's main estimator and a workload-fit orientation rule (#86); a highway-heavier layout for A3, with the original as a "rare speeding" variant (#87). Sections 4 and 5.
 
 v0.1.4: speeding defined against the posted limit, stratified targets, and a sparse area type for A3; confident negatives with their error rate; at least about 500 links for A6c (#88–#90). Sections 5 and 6.
+
+v0.1.5: ground truth for speeding is any record over its own road's limit, with road type recorded per report (#91); several query streams share one simulation, each exported as if asked alone, and queries no longer move the simulation clock (#92); the sparse area type redefined (#93); full runs use leakage-only traces validated field for field against the real system, with the real-crypto path the default everywhere else (#94); A1/A2 on 3 seeds with Student-t 95% intervals and checkpoints within each stream; sparse settings that build too few indexes are reported with their indexing delays instead of attacked. Sections 5, 6 and 7.

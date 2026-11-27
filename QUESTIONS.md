@@ -585,7 +585,7 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
       whose vehicle truly started a session at the second RSU within the window. (`rangesse/attacks/rsu.py`,
       `rangesse/attacks/score.py`)
     *Resolution:* accepted as read.
-91. **[Open]** **Per-road speeding in A3 (#88).** *Readings for now:*
+91. **[Resolved]** **Per-road speeding in A3 (#88).** *Readings for now:*
     - **Definition.** Speeding means a record's speed is over the posted limit of its road: speed > 50 on
       an urban segment, speed > 100 on a highway one. The workload's threshold queries are "speed >= x".
     - **Road type.** Ground truth gets each report's road type: the simulation's `Report` gains a `road`
@@ -599,7 +599,10 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
       first, are matched to the thresholds, lowest first, and c is the size matched to V's limit (the last
       size when there are fewer sizes than thresholds; the largest when the workload has none).
     - **A2.** A2's speeding metric keeps A §4's ">= 100 km/h", since an A2 estimate has no road type.
-92. **[Open]** **Reusing one simulation across workloads and fetch policies (#75).** *Reading for now:* the
+    *Resolution (spec v0.1.5):* accepted. The ground truth says a target was speeding when any of its records
+    in W is over its own road's limit (`sampler.py`, each record's own road), with the road type recorded per
+    report.
+92. **[Resolved]** **Reusing one simulation across workloads and fetch policies (#75).** *Reading for now:* the
     Phase 2 export runs several query streams over one simulation. Every stream asks its queries at the same
     instants and points, with its own ranges, fetch policy (a second PCS object over the same state and
     store) and windows. Each stream is exported on its own, and its cloud and RSU views leave out every
@@ -608,13 +611,17 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     *Update (#94):* queries no longer move the simulation clock. Each (PCS, stream) query gets its own
     instant inside the simulation step, and the clock is then put back. Before, each stream's query
     advanced the clock by 2 ms for good, so a run with more streams drifted.
-93. **[Open]** **What "sparse" means in practice (#88).** With 2 vehicles in the whole simulation, k_min >= 3 can
+    *Resolution (spec v0.1.5):* accepted, with the update.
+93. **[Resolved]** **What "sparse" means in practice (#88).** With 2 vehicles in the whole simulation, k_min >= 3 can
     never be met: no index is ever built, nothing reaches the cloud, and A3 falls back to its baseline (the
     rule protects by withholding the data for ever). A sparse area must see different vehicles over time
     while few are present at once. The simulation cannot cap occupancy per region. *Proposal:* a 6 x 6 grid
     with 6 vehicles and Delta = 10 s. Measured over one hour: more than 2 vehicles present in 0.5% of
     occupied region-seconds (never more than 3), and at (16, 3) indexes are built (median 3 vehicles per
     index). The runs report this occupancy so the deviation from "at most 2" is visible.
+    *Resolution (spec v0.1.5):* accepted: 6 vehicles on a 6 x 6 grid, Delta = 10 s, runs of about 25,000 s,
+    the measured occupancy reported. Settings that build too few indexes there ((64, 5) and (256, 10)) are
+    reported with their indexing delays and not attacked (#94).
 94. **[Resolved]** **Faster attack runs and a leakage-only trace mode.** Proposed after the AT-M4 timing
     pilot and accepted on 2026-11-27, with A1/A2 on 3 seeds.
     - **Export.** The export's span lookup is built once. It was quadratic and took 82% of an A1/A2 run.

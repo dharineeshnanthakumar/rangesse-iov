@@ -4,10 +4,10 @@
   "profile": "full",
   "repeats": 5,
   "warmup": 1,
-  "started": "2026-11-22T23:50:14+0530",
-  "duration_s": 181.6,
+  "started": "2026-11-27T23:54:54+0530",
+  "duration_s": 213.4,
   "environment": {
-    "git_commit": "27dc70ad6431f4248a21846c7cf04df64063ce01",
+    "git_commit": "32c72f42bbc32caa98ee810fe40364763b83de8c",
     "git_note": null,
     "python": "3.13.13",
     "implementation": "CPython",

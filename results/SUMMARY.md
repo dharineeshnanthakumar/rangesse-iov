@@ -1,7 +1,7 @@
 # Evaluation results
 
-Profile `full`, 5 timed repeats after 1 warm-up per timed point; median and p95. Wall-clock run time 667.5 min.
-Python 3.13.13, 11th Gen Intel(R) Core(TM) i5-11320H @ 3.20GHz (8 logical CPUs), SQLite 3.47.2, databases on btrfs. Git commit: 76b7a0502b8bb4d3549828fbacaad52a2b56a40c.
+Profile `full`, 5 timed repeats after 1 warm-up per timed point; median and p95. Wall-clock run time 149.2 min.
+Python 3.13.13, 11th Gen Intel(R) Core(TM) i5-11320H @ 3.20GHz (8 logical CPUs), SQLite 3.47.2, databases on btrfs. Git commit: 32c72f42bbc32caa98ee810fe40364763b83de8c.
 Each experiment's CSV and JSON metadata (configs, seeds, workloads) are alongside.
 
 **Network.** HTTP runs use localhost: no real network latency or bandwidth limit, so transfer times understate a real deployment.
@@ -39,17 +39,17 @@ no suspend), and finished at 09:10. It was active for about 2 h 20 min.
 
 | n | i2_bytes_per_tuple | index_to_payload_local | index_to_payload_remote | directory_bytes_per_record | directory_with_indexes_bytes_per_record |
 | --- | --- | --- | --- | --- | --- |
-| 1024 | 1121.1 | 1.05 | 1.153 | 100.0 | 212.0 |
-| 2048 | 1239.1 | 1.16 | 1.212 | 102.0 | 210.0 |
-| 4096 | 1357.0 | 1.271 | 1.297 | 98.0 | 200.0 |
-| 8192 | 1475.0 | 1.381 | 1.394 | 97.0 | 200.5 |
-| 16384 | 1593.0 | 1.492 | 1.498 | 99.2 | 204.8 |
-| 32768 | 1711.0 | 1.602 | 1.605 | 96.9 | 200.1 |
-| 65536 | 1829.0 | 1.713 | 1.714 | 97.4 | 200.4 |
-| 131072 | 1947.0 | 1.823 | 1.824 | 97.1 | 200.2 |
-| 262144 | 2065.0 | 1.934 | 1.934 | 97.0 | 200.4 |
-| 524288 | 2183.0 | 2.044 | 2.044 | 97.2 | 201.0 |
-| 1048576 | 2301.0 | 2.154 | 2.155 | 97.3 | 200.8 |
+| 1024 | 1121.1 | 1.05 | 1.153 | 108.0 | 308.0 |
+| 2048 | 1239.1 | 1.16 | 1.212 | 116.0 | 298.0 |
+| 4096 | 1357.0 | 1.271 | 1.297 | 111.0 | 291.0 |
+| 8192 | 1475.0 | 1.381 | 1.394 | 113.5 | 291.5 |
+| 16384 | 1593.0 | 1.492 | 1.498 | 113.2 | 292.0 |
+| 32768 | 1711.0 | 1.602 | 1.605 | 111.4 | 289.5 |
+| 65536 | 1829.0 | 1.713 | 1.714 | 112.1 | 289.7 |
+| 131072 | 1947.0 | 1.823 | 1.824 | 111.8 | 289.6 |
+| 262144 | 2065.0 | 1.934 | 1.934 | 112.0 | 289.4 |
+| 524288 | 2183.0 | 2.044 | 2.044 | 112.0 | 289.6 |
+| 1048576 | 2301.0 | 2.154 | 2.155 | 111.8 | 289.2 |
 
 - Entry counts are exact: entries have a fixed size and their number depends only on n and x (I2) or on the distinct values (I1). Counts were checked against real builds for n in [1024, 2048, 4096, 8192, 16384].
 - Storage is deterministic, so E1 has no repeats.
@@ -58,23 +58,23 @@ no suspend), and finished at 09:10. It was active for about 2 h 20 min.
 
 | part | n | level | median_ms | p95_ms | median_us_per_tuple |
 | --- | --- | --- | --- | --- | --- |
-| build | 256 |  | 103.144 | 107.784 | 402.91 |
-| build | 512 |  | 178.718 | 182.234 | 349.06 |
-| build | 1024 |  | 393.142 | 398.686 | 383.93 |
-| build | 2048 |  | 870.208 | 901.524 | 424.91 |
-| build | 4096 |  | 2152.608 | 2204.57 | 525.54 |
-| build | 8192 |  | 5092.138 | 5116.85 | 621.6 |
-| build | 16384 |  | 11258.752 | 11518.962 | 687.18 |
-| build | 32768 |  | 25840.099 | 26188.935 | 788.58 |
-| build | 65536 |  | 56983.539 | 75803.465 | 869.5 |
-| merge | 8192 | 0 | 5136.849 | 5268.351 | 627.06 |
-| merge | 16384 | 1 | 11738.119 | 12065.635 | 716.44 |
-| merge | 32768 | 2 | 26794.165 | 28473.373 | 817.69 |
-| merge | 65536 | 3 | 60306.06 | 68499.852 | 920.2 |
-| ingest_insert | 65536 |  |  |  | 30.54 |
-| ingest_build | 65536 |  |  |  | 596.16 |
-| ingest_merge | 65536 |  |  |  | 1774.68 |
-| ingest_total | 65536 |  |  |  | 2393.32 |
+| build | 256 |  | 85.388 | 89.237 | 333.55 |
+| build | 512 |  | 148.05 | 152.061 | 289.16 |
+| build | 1024 |  | 322.247 | 353.881 | 314.69 |
+| build | 2048 |  | 804.18 | 833.069 | 392.67 |
+| build | 4096 |  | 1976.247 | 2003.507 | 482.48 |
+| build | 8192 |  | 4402.34 | 4489.954 | 537.4 |
+| build | 16384 |  | 10014.373 | 10584.083 | 611.23 |
+| build | 32768 |  | 21857.529 | 22580.457 | 667.04 |
+| build | 65536 |  | 86573.65 | 91413.391 | 1321.01 |
+| merge | 8192 | 0 | 4339.323 | 4556.587 | 529.7 |
+| merge | 16384 | 1 | 9886.348 | 10184.831 | 603.41 |
+| merge | 32768 | 2 | 22412.578 | 26191.689 | 683.98 |
+| merge | 65536 | 3 | 68349.639 | 93655.858 | 1042.93 |
+| ingest_insert | 65536 |  |  |  | 41.42 |
+| ingest_build | 65536 |  |  |  | 515.18 |
+| ingest_merge | 65536 |  |  |  | 1380.4 |
+| ingest_total | 65536 |  |  |  | 1938.31 |
 
 - Merges: 16 batches of 4096 records, s = 2, cascading to the top level.
 - Ingest: 16 batches of 4096 records, each inserted, built and consolidated (s = 4), as the scheduler would.
@@ -82,89 +82,91 @@ no suspend), and finished at 09:10. It was active for about 2 h 20 min.
 
 ## E3_query: Query latency vs R, n and active indexes
 
-| sweep | backend | i1_mode | route | n | R | k | total_median_ms | total_p95_ms | crypto_median_ms | cs_median_ms | transfer_median_ms | searches_per_query |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| n | sqlite | local | all | 1024 | 10 | 1 | 4.205 | 14.786 | 1.598 | 1.657 | 0.0 | 0.65 |
-| n | sqlite | local | all | 4096 | 10 | 1 | 22.613 | 70.74 | 7.523 | 10.736 | 0.0 | 0.65 |
-| n | sqlite | local | all | 16384 | 10 | 1 | 95.493 | 283.915 | 30.162 | 48.014 | 0.0 | 0.7 |
-| R | sqlite | local | all | 65536 | 1 | 1 | 35.039 | 209.192 | 10.57 | 17.927 | 0.0 | 0.65 |
-| R | sqlite | local | all | 65536 | 5 | 1 | 210.003 | 1007.139 | 63.236 | 112.397 | 0.0 | 0.7 |
-| R | sqlite | local | all | 65536 | 10 | 1 | 350.723 | 1267.562 | 99.454 | 192.433 | 0.0 | 0.7 |
-| n | sqlite | local | all | 65536 | 10 | 1 | 350.723 | 1267.562 | 99.454 | 192.433 | 0.0 | 0.7 |
-| R | sqlite | local | all | 65536 | 20 | 1 | 417.59 | 1614.883 | 134.293 | 199.919 | 0.0 | 0.7 |
-| R | sqlite | local | all | 65536 | 50 | 1 | 817.453 | 2988.284 | 258.278 | 404.31 | 0.0 | 0.9 |
-| k | sqlite | local | all | 16384 | 10 | 1 | 66.362 | 195.313 | 20.937 | 33.275 | 0.0 | 0.7 |
-| k | sqlite | local | scoped | 16384 | 10 | 1 | 66.987 | 213.517 | 21.1 | 33.395 | 0.0 | 0.7 |
-| k | sqlite | local | all | 16384 | 10 | 2 | 57.394 | 166.728 | 14.892 | 46.778 | 0.0 | 1.4 |
-| k | sqlite | local | scoped | 16384 | 10 | 2 | 33.6 | 98.704 | 10.452 | 17.025 | 0.0 | 0.7 |
-| k | sqlite | local | all | 16384 | 10 | 4 | 58.673 | 158.913 | 14.235 | 76.597 | 0.0 | 2.7 |
-| k | sqlite | local | scoped | 16384 | 10 | 4 | 16.766 | 58.158 | 5.185 | 8.519 | 0.0 | 0.7 |
-| k | sqlite | local | all | 16384 | 10 | 8 | 67.713 | 154.838 | 14.294 | 152.199 | 0.0 | 5.35 |
-| k | sqlite | local | scoped | 16384 | 10 | 8 | 10.692 | 25.833 | 3.002 | 5.659 | 0.0 | 0.7 |
-| k | sqlite | local | all | 16384 | 10 | 16 | 61.125 | 183.132 | 13.096 | 203.857 | 0.0 | 10.55 |
-| k | sqlite | local | scoped | 16384 | 10 | 16 | 4.782 | 14.336 | 1.331 | 2.408 | 0.0 | 0.7 |
-| n | sqlite | remote | all | 1024 | 10 | 1 | 3.362 | 10.399 | 1.233 | 1.365 | 0.0 | 2.0 |
-| n | sqlite | remote | all | 4096 | 10 | 1 | 17.089 | 54.563 | 5.506 | 8.427 | 0.0 | 2.0 |
-| n | sqlite | remote | all | 16384 | 10 | 1 | 67.958 | 211.773 | 21.287 | 34.111 | 0.0 | 2.0 |
-| R | sqlite | remote | all | 65536 | 1 | 1 | 25.439 | 97.431 | 7.404 | 13.373 | 0.0 | 2.0 |
-| R | sqlite | remote | all | 65536 | 5 | 1 | 142.885 | 702.033 | 41.684 | 77.769 | 0.0 | 2.0 |
-| R | sqlite | remote | all | 65536 | 10 | 1 | 290.233 | 836.11 | 85.109 | 157.283 | 0.0 | 2.0 |
-| n | sqlite | remote | all | 65536 | 10 | 1 | 290.233 | 836.11 | 85.109 | 157.283 | 0.0 | 2.0 |
-| R | sqlite | remote | all | 65536 | 20 | 1 | 418.181 | 1587.237 | 133.215 | 203.192 | 0.0 | 2.0 |
-| R | sqlite | remote | all | 65536 | 50 | 1 | 818.15 | 2971.904 | 261.383 | 402.08 | 0.0 | 2.0 |
-| k | sqlite | remote | all | 16384 | 10 | 1 | 66.133 | 193.781 | 20.268 | 33.872 | 0.0 | 2.0 |
-| k | sqlite | remote | scoped | 16384 | 10 | 1 | 66.387 | 216.876 | 20.856 | 33.438 | 0.0 | 2.0 |
-| k | sqlite | remote | all | 16384 | 10 | 2 | 58.521 | 163.148 | 15.385 | 48.582 | 0.0 | 4.0 |
-| k | sqlite | remote | scoped | 16384 | 10 | 2 | 37.942 | 111.232 | 12.208 | 18.69 | 0.0 | 2.0 |
-| k | sqlite | remote | all | 16384 | 10 | 4 | 61.773 | 156.062 | 14.902 | 82.72 | 0.0 | 8.0 |
-| k | sqlite | remote | scoped | 16384 | 10 | 4 | 17.51 | 52.793 | 5.218 | 9.15 | 0.0 | 2.0 |
-| k | sqlite | remote | all | 16384 | 10 | 8 | 66.474 | 161.554 | 14.068 | 165.97 | 0.0 | 16.0 |
-| k | sqlite | remote | scoped | 16384 | 10 | 8 | 11.31 | 32.381 | 3.337 | 5.846 | 0.0 | 2.0 |
-| k | sqlite | remote | all | 16384 | 10 | 16 | 65.581 | 188.358 | 14.699 | 259.1 | 0.0 | 32.0 |
-| k | sqlite | remote | scoped | 16384 | 10 | 16 | 5.085 | 13.459 | 1.651 | 2.613 | 0.0 | 2.0 |
-| n | http | local | all | 1024 | 10 | 1 | 6.808 | 16.008 | 1.139 | 1.336 | 3.634 | 0.65 |
-| n | http | local | all | 4096 | 10 | 1 | 24.067 | 58.975 | 5.0 | 8.755 | 7.03 | 0.65 |
-| n | http | local | all | 16384 | 10 | 1 | 82.512 | 241.248 | 20.405 | 33.051 | 17.81 | 0.7 |
-| R | http | local | all | 65536 | 1 | 1 | 32.61 | 204.38 | 7.109 | 13.198 | 8.038 | 0.65 |
-| R | http | local | all | 65536 | 5 | 1 | 169.738 | 833.886 | 39.811 | 76.13 | 30.903 | 0.7 |
-| R | http | local | all | 65536 | 10 | 1 | 349.844 | 1069.143 | 88.154 | 162.113 | 57.439 | 0.7 |
-| n | http | local | all | 65536 | 10 | 1 | 349.844 | 1069.143 | 88.154 | 162.113 | 57.439 | 0.7 |
-| R | http | local | all | 65536 | 20 | 1 | 500.204 | 1963.239 | 132.519 | 204.268 | 80.635 | 0.7 |
-| R | http | local | all | 65536 | 50 | 1 | 967.577 | 3728.539 | 257.679 | 407.376 | 159.728 | 0.9 |
-| k | http | local | all | 16384 | 10 | 1 | 84.033 | 243.826 | 20.941 | 33.606 | 17.835 | 0.7 |
-| k | http | local | scoped | 16384 | 10 | 1 | 82.056 | 244.867 | 20.089 | 32.737 | 17.255 | 0.7 |
-| k | http | local | all | 16384 | 10 | 2 | 83.713 | 213.677 | 15.867 | 53.055 | 20.146 | 1.4 |
-| k | http | local | scoped | 16384 | 10 | 2 | 42.811 | 122.163 | 10.105 | 16.539 | 10.035 | 0.7 |
-| k | http | local | all | 16384 | 10 | 4 | 87.221 | 218.942 | 15.362 | 86.454 | 29.116 | 2.7 |
-| k | http | local | scoped | 16384 | 10 | 4 | 25.804 | 68.455 | 6.139 | 8.718 | 7.194 | 0.7 |
-| k | http | local | all | 16384 | 10 | 8 | 93.384 | 255.506 | 14.878 | 191.767 | 52.214 | 5.35 |
-| k | http | local | scoped | 16384 | 10 | 8 | 16.001 | 37.27 | 3.144 | 5.798 | 5.01 | 0.7 |
-| k | http | local | all | 16384 | 10 | 16 | 115.642 | 283.79 | 14.989 | 382.824 | 80.655 | 10.55 |
-| k | http | local | scoped | 16384 | 10 | 16 | 11.997 | 36.515 | 1.808 | 3.265 | 5.812 | 0.7 |
-| n | http | remote | all | 1024 | 10 | 1 | 14.335 | 31.919 | 2.384 | 2.928 | 7.869 | 2.0 |
-| n | http | remote | all | 4096 | 10 | 1 | 33.4 | 89.108 | 7.359 | 11.978 | 10.506 | 2.0 |
-| n | http | remote | all | 16384 | 10 | 1 | 98.264 | 484.074 | 23.108 | 40.872 | 20.791 | 2.0 |
-| R | http | remote | all | 65536 | 1 | 1 | 34.476 | 136.862 | 6.957 | 13.257 | 9.193 | 2.0 |
-| R | http | remote | all | 65536 | 5 | 1 | 174.719 | 857.196 | 39.372 | 78.924 | 33.391 | 2.0 |
-| R | http | remote | all | 65536 | 10 | 1 | 368.88 | 1207.417 | 92.962 | 165.454 | 64.315 | 2.0 |
-| n | http | remote | all | 65536 | 10 | 1 | 368.88 | 1207.417 | 92.962 | 165.454 | 64.315 | 2.0 |
-| R | http | remote | all | 65536 | 20 | 1 | 520.881 | 2311.971 | 134.108 | 214.54 | 90.382 | 2.0 |
-| R | http | remote | all | 65536 | 50 | 1 | 1072.063 | 4225.754 | 272.918 | 455.471 | 181.347 | 2.0 |
-| k | http | remote | all | 16384 | 10 | 1 | 92.943 | 275.293 | 21.503 | 38.617 | 19.779 | 2.0 |
-| k | http | remote | scoped | 16384 | 10 | 1 | 97.206 | 316.069 | 24.141 | 38.785 | 20.161 | 2.0 |
-| k | http | remote | all | 16384 | 10 | 2 | 92.798 | 295.138 | 17.501 | 62.121 | 27.65 | 4.0 |
-| k | http | remote | scoped | 16384 | 10 | 2 | 51.315 | 142.197 | 11.881 | 19.508 | 12.867 | 2.0 |
-| k | http | remote | all | 16384 | 10 | 4 | 95.913 | 253.5 | 15.33 | 119.39 | 39.791 | 8.0 |
-| k | http | remote | scoped | 16384 | 10 | 4 | 30.011 | 69.427 | 6.458 | 9.822 | 9.409 | 2.0 |
-| k | http | remote | all | 16384 | 10 | 8 | 116.574 | 295.961 | 15.817 | 301.307 | 95.782 | 16.0 |
-| k | http | remote | scoped | 16384 | 10 | 8 | 20.303 | 46.213 | 3.409 | 6.62 | 7.625 | 2.0 |
-| k | http | remote | all | 16384 | 10 | 16 | 136.66 | 359.403 | 15.355 | 558.515 | 140.292 | 32.0 |
-| k | http | remote | scoped | 16384 | 10 | 16 | 12.265 | 31.791 | 1.823 | 3.295 | 6.184 | 2.0 |
+| sweep | backend | i1_mode | route | n | R | k | total_median_ms | total_p95_ms | crypto_median_ms | cs_median_ms | transfer_median_ms | searches_per_query | mean_true_results | median_us_per_result |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| R | sqlite | local | all | 65536 | 1 | 1 | 22.948 | 113.808 | 4.593 | 13.253 | 0.0 | 0.65 | 347.35 | 89.5 |
+| R | sqlite | local | all | 65536 | 5 | 1 | 133.555 | 675.203 | 26.234 | 79.796 | 0.0 | 0.7 | 1714.8 | 87.0 |
+| R | sqlite | local | all | 65536 | 10 | 1 | 276.947 | 829.059 | 56.292 | 160.217 | 0.0 | 0.7 | 3492.45 | 80.0 |
+| R | sqlite | local | all | 65536 | 20 | 1 | 397.574 | 1553.518 | 85.591 | 212.472 | 0.0 | 0.7 | 6670.05 | 83.3 |
+| R | sqlite | local | all | 65536 | 50 | 1 | 788.342 | 2854.587 | 166.746 | 426.585 | 0.0 | 0.9 | 14186.05 | 80.7 |
+| n | sqlite | local | all | 1024 | 10 | 1 | 2.686 | 9.452 | 0.719 | 1.199 | 0.0 | 0.65 | 53.25 | 63.3 |
+| n | sqlite | local | all | 4096 | 10 | 1 | 14.986 | 41.369 | 3.534 | 7.719 | 0.0 | 0.65 | 215.7 | 67.3 |
+| n | sqlite | local | all | 16384 | 10 | 1 | 62.109 | 179.093 | 13.613 | 34.169 | 0.0 | 0.7 | 865.1 | 73.6 |
+| n | sqlite | local | all | 65536 | 10 | 1 | 276.947 | 829.059 | 56.292 | 160.217 | 0.0 | 0.7 | 3492.45 | 80.0 |
+| k | sqlite | local | all | 16384 | 10 | 1 | 62.161 | 182.789 | 13.533 | 34.36 | 0.0 | 0.7 | 865.1 | 73.5 |
+| k | sqlite | local | scoped | 16384 | 10 | 1 | 61.534 | 198.367 | 13.446 | 33.981 | 0.0 | 0.7 | 865.1 | 73.7 |
+| k | sqlite | local | all | 16384 | 10 | 2 | 59.584 | 160.481 | 11.212 | 50.439 | 0.0 | 1.4 | 431.85 | 135.6 |
+| k | sqlite | local | scoped | 16384 | 10 | 2 | 30.755 | 92.277 | 6.666 | 17.1 | 0.0 | 0.7 | 431.85 | 74.3 |
+| k | sqlite | local | all | 16384 | 10 | 4 | 57.244 | 153.66 | 9.729 | 73.491 | 0.0 | 2.7 | 217.1 | 258.9 |
+| k | sqlite | local | scoped | 16384 | 10 | 4 | 15.263 | 50.181 | 3.287 | 8.428 | 0.0 | 0.7 | 217.1 | 75.3 |
+| k | sqlite | local | all | 16384 | 10 | 8 | 61.931 | 151.434 | 9.645 | 135.538 | 0.0 | 5.35 | 107.6 | 548.5 |
+| k | sqlite | local | scoped | 16384 | 10 | 8 | 9.699 | 23.755 | 1.999 | 5.561 | 0.0 | 0.7 | 107.6 | 79.7 |
+| k | sqlite | local | all | 16384 | 10 | 16 | 57.833 | 180.427 | 8.45 | 179.148 | 0.0 | 10.55 | 54.2 | 1087.8 |
+| k | sqlite | local | scoped | 16384 | 10 | 16 | 4.587 | 14.825 | 0.967 | 2.46 | 0.0 | 0.7 | 54.2 | 94.0 |
+| R | sqlite | remote | all | 65536 | 1 | 1 | 22.984 | 113.505 | 4.627 | 13.401 | 0.0 | 2.0 | 347.35 | 88.7 |
+| R | sqlite | remote | all | 65536 | 5 | 1 | 131.655 | 668.077 | 25.838 | 78.824 | 0.0 | 2.0 | 1714.8 | 85.5 |
+| R | sqlite | remote | all | 65536 | 10 | 1 | 278.249 | 880.812 | 57.589 | 169.754 | 0.0 | 2.0 | 3492.45 | 82.3 |
+| R | sqlite | remote | all | 65536 | 20 | 1 | 395.925 | 1547.385 | 86.418 | 213.016 | 0.0 | 2.0 | 6670.05 | 84.5 |
+| R | sqlite | remote | all | 65536 | 50 | 1 | 785.936 | 2876.964 | 170.79 | 426.667 | 0.0 | 2.0 | 14186.05 | 81.3 |
+| n | sqlite | remote | all | 1024 | 10 | 1 | 2.966 | 9.55 | 0.793 | 1.335 | 0.0 | 2.0 | 53.25 | 66.2 |
+| n | sqlite | remote | all | 4096 | 10 | 1 | 15.328 | 45.485 | 3.441 | 8.347 | 0.0 | 2.0 | 215.7 | 70.9 |
+| n | sqlite | remote | all | 16384 | 10 | 1 | 62.989 | 182.561 | 13.744 | 35.198 | 0.0 | 2.0 | 865.1 | 74.9 |
+| n | sqlite | remote | all | 65536 | 10 | 1 | 278.249 | 880.812 | 57.589 | 169.754 | 0.0 | 2.0 | 3492.45 | 82.3 |
+| k | sqlite | remote | all | 16384 | 10 | 1 | 64.806 | 210.007 | 14.278 | 35.89 | 0.0 | 2.0 | 865.1 | 80.1 |
+| k | sqlite | remote | scoped | 16384 | 10 | 1 | 66.559 | 209.625 | 14.231 | 37.541 | 0.0 | 2.0 | 865.1 | 79.2 |
+| k | sqlite | remote | all | 16384 | 10 | 2 | 57.864 | 163.05 | 10.794 | 48.883 | 0.0 | 4.0 | 431.85 | 136.5 |
+| k | sqlite | remote | scoped | 16384 | 10 | 2 | 31.165 | 92.181 | 6.761 | 17.371 | 0.0 | 2.0 | 431.85 | 75.1 |
+| k | sqlite | remote | all | 16384 | 10 | 4 | 58.785 | 153.986 | 10.078 | 78.965 | 0.0 | 8.0 | 217.1 | 274.1 |
+| k | sqlite | remote | scoped | 16384 | 10 | 4 | 15.713 | 46.075 | 3.369 | 8.74 | 0.0 | 2.0 | 217.1 | 77.8 |
+| k | sqlite | remote | all | 16384 | 10 | 8 | 62.715 | 152.511 | 10.342 | 154.546 | 0.0 | 16.0 | 107.6 | 602.5 |
+| k | sqlite | remote | scoped | 16384 | 10 | 8 | 10.256 | 25.1 | 2.139 | 5.876 | 0.0 | 2.0 | 107.6 | 85.7 |
+| k | sqlite | remote | all | 16384 | 10 | 16 | 68.156 | 198.958 | 10.811 | 226.229 | 0.0 | 32.0 | 54.2 | 1213.3 |
+| k | sqlite | remote | scoped | 16384 | 10 | 16 | 4.792 | 14.078 | 1.044 | 2.626 | 0.0 | 2.0 | 54.2 | 97.4 |
+| R | http | local | all | 65536 | 1 | 1 | 31.974 | 149.318 | 4.579 | 13.67 | 8.688 | 0.65 | 347.35 | 124.1 |
+| R | http | local | all | 65536 | 5 | 1 | 180.029 | 845.927 | 25.95 | 78.762 | 43.289 | 0.7 | 1714.8 | 109.9 |
+| R | http | local | all | 65536 | 10 | 1 | 348.119 | 997.886 | 56.866 | 160.449 | 67.716 | 0.7 | 3492.45 | 102.0 |
+| R | http | local | all | 65536 | 20 | 1 | 483.324 | 1908.583 | 88.627 | 209.735 | 87.729 | 0.7 | 6670.05 | 109.4 |
+| R | http | local | all | 65536 | 50 | 1 | 958.232 | 3698.332 | 176.925 | 428.592 | 177.859 | 0.9 | 14186.05 | 104.3 |
+| n | http | local | all | 1024 | 10 | 1 | 6.309 | 15.65 | 0.759 | 1.357 | 3.39 | 0.65 | 53.25 | 124.0 |
+| n | http | local | all | 4096 | 10 | 1 | 22.899 | 61.154 | 3.692 | 7.943 | 7.285 | 0.65 | 215.7 | 108.2 |
+| n | http | local | all | 16384 | 10 | 1 | 82.606 | 234.51 | 13.975 | 35.114 | 19.079 | 0.7 | 865.1 | 97.3 |
+| n | http | local | all | 65536 | 10 | 1 | 348.119 | 997.886 | 56.866 | 160.449 | 67.716 | 0.7 | 3492.45 | 102.0 |
+| k | http | local | all | 16384 | 10 | 1 | 81.437 | 225.357 | 13.48 | 34.639 | 18.916 | 0.7 | 865.1 | 97.4 |
+| k | http | local | scoped | 16384 | 10 | 1 | 81.108 | 227.399 | 13.402 | 34.598 | 19.278 | 0.7 | 865.1 | 97.9 |
+| k | http | local | all | 16384 | 10 | 2 | 80.092 | 224.824 | 10.609 | 50.52 | 22.644 | 1.4 | 431.85 | 191.6 |
+| k | http | local | scoped | 16384 | 10 | 2 | 44.418 | 119.035 | 6.915 | 18.978 | 11.415 | 0.7 | 431.85 | 101.5 |
+| k | http | local | all | 16384 | 10 | 4 | 77.424 | 216.512 | 9.068 | 80.954 | 30.637 | 2.7 | 217.1 | 383.1 |
+| k | http | local | scoped | 16384 | 10 | 4 | 23.358 | 64.539 | 3.466 | 8.925 | 7.32 | 0.7 | 217.1 | 112.5 |
+| k | http | local | all | 16384 | 10 | 8 | 99.773 | 252.518 | 10.635 | 182.18 | 58.822 | 5.35 | 107.6 | 895.2 |
+| k | http | local | scoped | 16384 | 10 | 8 | 15.856 | 35.66 | 2.055 | 5.918 | 5.681 | 0.7 | 107.6 | 137.6 |
+| k | http | local | all | 16384 | 10 | 16 | 103.475 | 322.234 | 9.86 | 324.693 | 71.322 | 10.55 | 54.2 | 2155.5 |
+| k | http | local | scoped | 16384 | 10 | 16 | 9.429 | 25.983 | 0.958 | 2.623 | 4.6 | 0.7 | 54.2 | 187.2 |
+| R | http | remote | all | 65536 | 1 | 1 | 34.21 | 122.561 | 4.707 | 13.844 | 10.265 | 2.0 | 347.35 | 130.5 |
+| R | http | remote | all | 65536 | 5 | 1 | 170.692 | 858.51 | 25.899 | 82.265 | 35.76 | 2.0 | 1714.8 | 112.2 |
+| R | http | remote | all | 65536 | 10 | 1 | 341.471 | 979.576 | 55.136 | 159.085 | 66.613 | 2.0 | 3492.45 | 102.1 |
+| R | http | remote | all | 65536 | 20 | 1 | 493.348 | 1966.069 | 91.172 | 217.485 | 90.688 | 2.0 | 6670.05 | 113.0 |
+| R | http | remote | all | 65536 | 50 | 1 | 976.752 | 3743.959 | 178.164 | 432.61 | 186.041 | 2.0 | 14186.05 | 106.4 |
+| n | http | remote | all | 1024 | 10 | 1 | 8.692 | 24.762 | 0.862 | 1.533 | 5.575 | 2.0 | 53.25 | 172.7 |
+| n | http | remote | all | 4096 | 10 | 1 | 23.838 | 62.264 | 3.467 | 8.202 | 8.392 | 2.0 | 215.7 | 111.9 |
+| n | http | remote | all | 16384 | 10 | 1 | 82.299 | 235.118 | 13.537 | 34.612 | 20.179 | 2.0 | 865.1 | 99.4 |
+| n | http | remote | all | 65536 | 10 | 1 | 341.471 | 979.576 | 55.136 | 159.085 | 66.613 | 2.0 | 3492.45 | 102.1 |
+| k | http | remote | all | 16384 | 10 | 1 | 82.622 | 235.003 | 13.444 | 34.361 | 20.429 | 2.0 | 865.1 | 100.9 |
+| k | http | remote | scoped | 16384 | 10 | 1 | 82.918 | 237.947 | 13.491 | 34.679 | 20.587 | 2.0 | 865.1 | 99.9 |
+| k | http | remote | all | 16384 | 10 | 2 | 92.822 | 244.368 | 12.729 | 60.947 | 28.105 | 4.0 | 431.85 | 214.3 |
+| k | http | remote | scoped | 16384 | 10 | 2 | 46.979 | 164.272 | 7.183 | 18.849 | 13.328 | 2.0 | 431.85 | 111.4 |
+| k | http | remote | all | 16384 | 10 | 4 | 89.254 | 218.323 | 10.884 | 111.865 | 40.417 | 8.0 | 217.1 | 443.9 |
+| k | http | remote | scoped | 16384 | 10 | 4 | 26.985 | 61.305 | 3.771 | 10.593 | 8.689 | 2.0 | 217.1 | 123.0 |
+| k | http | remote | all | 16384 | 10 | 8 | 116.129 | 256.732 | 11.569 | 298.034 | 101.584 | 16.0 | 107.6 | 1036.4 |
+| k | http | remote | scoped | 16384 | 10 | 8 | 17.991 | 39.167 | 2.19 | 6.261 | 7.08 | 2.0 | 107.6 | 160.2 |
+| k | http | remote | all | 16384 | 10 | 16 | 135.269 | 296.232 | 11.463 | 528.758 | 141.222 | 32.0 | 54.2 | 2635.1 |
+| k | http | remote | scoped | 16384 | 10 | 16 | 9.751 | 27.408 | 1.008 | 2.845 | 5.245 | 2.0 | 54.2 | 173.4 |
 
 - HTTP runs use localhost: no real network latency or bandwidth limit, so transfer times understate a real deployment.
 - With k > 1 indexes the PCS queries them in parallel threads, so the parts are summed over threads and can add up to more than the total; 'other' can then be negative.
+- p95 is often several times the median: queries of the same width return very different numbers of records, depending on where the range falls in the data.
 - Each point: warm-up queries, then the workload repeated 5 times; median and p95 over all timed queries.
 - The local vs remote I1 and route all vs scoped trade-offs of section 12 are the i1_mode and route columns here.
+- Configurations (backend x I1 mode x n or k, and the routes and R values within one) ran in a random order (seed 2029, column run_order); rows are listed in a fixed order. Each R and each k has one query sample, shared by both backends, both I1 modes and both routes (column query_sample).
 
 ## E4_fetch: Payloads fetched / true results
 
@@ -249,13 +251,13 @@ no suspend), and finished at 09:10. It was active for about 2 h 20 min.
 
 | part | delta_s | rekey_payloads | batches | active_indexes | mean_buffer_age_s | total_median_ms | total_p95_ms | merge_total_s | merge_us_per_record | bytes_down_per_record | bytes_up_per_record |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| delta | 10 |  | 360 | 6 | 5.0 | 316.043 | 1149.355 | 192.938 |  |  |  |
-| delta | 30 |  | 120 | 6 | 15.0 | 385.038 | 850.319 | 149.326 |  |  |  |
-| delta | 60 |  | 60 | 6 | 29.8 | 366.999 | 863.224 | 105.248 |  |  |  |
-| delta | 120 |  | 30 | 6 | 59.8 | 352.487 | 794.435 | 98.539 |  |  |  |
-| delta | 300 |  | 12 | 3 | 149.5 | 341.079 | 790.586 | 61.834 |  |  |  |
-| rekey |  | False |  |  |  | 74499.85 | 74774.072 |  | 2273.6 | 4425.1 | 4779.0 |
-| rekey |  | True |  |  |  | 102906.06 | 104689.181 |  | 3140.4 | 7581.1 | 7935.0 |
+| delta | 10 |  | 360 | 6 | 5.0 | 287.778 | 1005.311 | 164.781 |  |  |  |
+| delta | 30 |  | 120 | 6 | 15.0 | 331.947 | 737.159 | 108.366 |  |  |  |
+| delta | 60 |  | 60 | 6 | 29.8 | 319.776 | 727.521 | 81.626 |  |  |  |
+| delta | 120 |  | 30 | 6 | 59.8 | 336.12 | 730.814 | 73.006 |  |  |  |
+| delta | 300 |  | 12 | 3 | 149.5 | 329.316 | 771.093 | 51.7 |  |  |  |
+| rekey |  | False |  |  |  | 61312.08 | 68599.005 |  | 1871.1 | 4425.1 | 4779.0 |
+| rekey |  | True |  |  |  | 87070.216 | 88642.886 |  | 2657.2 | 7581.1 | 7935.0 |
 
 - Delta rows: records arrive at 20.0 per second for 3600 s of simulated time; every Delta the PCS builds a batch and consolidates (s = 4).
 - Rekey rows: 8 batches of 4096 records, merged with s = 2.
@@ -297,30 +299,30 @@ no suspend), and finished at 09:10. It was active for about 2 h 20 min.
 
 | mode | window | r_m | mean_rsus_in_s | mean_regions | mean_indexes_searched | mean_searches | mean_entries_returned | mean_payloads_fetched | mean_rows_returned | mean_true_results | all_correct | median_ms | p95_ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| location | past | 100 | 1.9 | 1.9 | 2.5 | 2.5 | 63.1 | 55.8 | 36.9 | 36.9 | True | 2.585 | 9.293 |
-| direct_ingest | past | 100 | 1.9 | 1.9 | 3.1 | 3.1 | 1437.2 | 1437.2 | 36.9 | 36.9 | True | 11.005 | 201.414 |
-| location | present | 100 | 1.9 | 1.9 | 2.5 | 2.5 | 63.1 | 55.8 | 37.1 | 37.1 | True | 2.681 | 9.434 |
-| direct_ingest | present | 100 | 1.9 | 1.9 | 3.1 | 3.1 | 1437.2 | 1437.2 | 37.1 | 37.1 | True | 10.016 | 241.034 |
-| location | past | 250 | 3.6 | 3.6 | 6.0 | 6.0 | 171.1 | 149.7 | 97.7 | 97.7 | True | 3.377 | 33.881 |
-| direct_ingest | past | 250 | 3.6 | 3.6 | 3.1 | 3.1 | 1437.2 | 1437.2 | 97.7 | 97.7 | True | 11.932 | 199.685 |
-| location | present | 250 | 3.6 | 3.6 | 6.0 | 6.0 | 171.1 | 149.7 | 98.7 | 98.7 | True | 3.654 | 33.233 |
-| direct_ingest | present | 250 | 3.6 | 3.6 | 3.1 | 3.1 | 1437.2 | 1437.2 | 98.7 | 98.7 | True | 10.82 | 200.681 |
-| location | past | 500 | 6.8 | 6.8 | 10.2 | 10.2 | 281.2 | 249.1 | 155.3 | 155.3 | True | 4.824 | 55.504 |
-| direct_ingest | past | 500 | 6.8 | 6.8 | 3.1 | 3.1 | 1437.2 | 1437.2 | 155.3 | 155.3 | True | 10.694 | 342.754 |
-| location | present | 500 | 6.8 | 6.8 | 10.2 | 10.2 | 281.2 | 249.1 | 157.7 | 157.7 | True | 5.883 | 58.125 |
-| direct_ingest | present | 500 | 6.8 | 6.8 | 3.1 | 3.1 | 1437.2 | 1437.2 | 157.7 | 157.7 | True | 11.165 | 241.377 |
-| location | past | 1000 | 14.9 | 14.9 | 19.1 | 19.1 | 622.9 | 551.0 | 330.4 | 330.4 | True | 9.879 | 134.248 |
-| direct_ingest | past | 1000 | 14.9 | 14.9 | 3.1 | 3.1 | 1437.2 | 1437.2 | 330.4 | 330.4 | True | 12.413 | 205.308 |
-| location | present | 1000 | 14.9 | 14.9 | 19.1 | 19.1 | 622.9 | 551.0 | 335.6 | 335.6 | True | 9.256 | 124.851 |
-| direct_ingest | present | 1000 | 14.9 | 14.9 | 3.1 | 3.1 | 1437.2 | 1437.2 | 335.6 | 335.6 | True | 12.434 | 333.442 |
-| location | past | 1500 | 23.1 | 23.1 | 30.8 | 30.8 | 1024.4 | 918.5 | 554.0 | 554.0 | True | 13.436 | 228.763 |
-| direct_ingest | past | 1500 | 23.1 | 23.1 | 3.1 | 3.1 | 1437.2 | 1437.2 | 554.0 | 554.0 | True | 11.855 | 205.271 |
-| location | present | 1500 | 23.1 | 23.1 | 30.8 | 30.8 | 1024.4 | 918.5 | 562.9 | 562.9 | True | 18.278 | 198.822 |
-| direct_ingest | present | 1500 | 23.1 | 23.1 | 3.1 | 3.1 | 1437.2 | 1437.2 | 562.9 | 562.9 | True | 12.61 | 205.299 |
-| location | past | 2000 | 30.7 | 30.7 | 43.8 | 43.8 | 1661.8 | 1447.5 | 871.3 | 871.3 | True | 18.163 | 335.005 |
-| direct_ingest | past | 2000 | 30.7 | 30.7 | 3.1 | 3.1 | 1437.2 | 1437.2 | 871.3 | 871.3 | True | 10.946 | 339.583 |
-| location | present | 2000 | 30.7 | 30.7 | 43.8 | 43.8 | 1661.8 | 1447.5 | 885.7 | 885.7 | True | 19.162 | 365.186 |
-| direct_ingest | present | 2000 | 30.7 | 30.7 | 3.1 | 3.1 | 1437.2 | 1437.2 | 885.7 | 885.7 | True | 10.692 | 209.051 |
+| location | past | 100 | 1.9 | 1.9 | 2.5 | 2.5 | 63.1 | 55.7 | 36.9 | 36.9 | True | 2.918 | 10.672 |
+| direct_ingest | past | 100 | 1.9 | 1.9 | 3.1 | 3.1 | 1439.0 | 1439.0 | 36.9 | 36.9 | True | 12.24 | 235.241 |
+| location | present | 100 | 1.9 | 1.9 | 2.5 | 2.5 | 63.1 | 55.7 | 37.1 | 37.1 | True | 2.936 | 14.053 |
+| direct_ingest | present | 100 | 1.9 | 1.9 | 3.1 | 3.1 | 1439.0 | 1439.0 | 37.1 | 37.1 | True | 11.643 | 376.531 |
+| location | past | 250 | 3.6 | 3.6 | 6.0 | 6.0 | 171.1 | 150.2 | 97.7 | 97.7 | True | 4.033 | 38.371 |
+| direct_ingest | past | 250 | 3.6 | 3.6 | 3.1 | 3.1 | 1439.0 | 1439.0 | 97.7 | 97.7 | True | 14.193 | 237.186 |
+| location | present | 250 | 3.6 | 3.6 | 6.0 | 6.0 | 171.1 | 150.2 | 98.7 | 98.7 | True | 4.472 | 39.164 |
+| direct_ingest | present | 250 | 3.6 | 3.6 | 3.1 | 3.1 | 1439.0 | 1439.0 | 98.7 | 98.7 | True | 12.302 | 382.759 |
+| location | past | 500 | 6.8 | 6.8 | 10.2 | 10.2 | 281.2 | 248.6 | 155.3 | 155.3 | True | 5.691 | 64.409 |
+| direct_ingest | past | 500 | 6.8 | 6.8 | 3.1 | 3.1 | 1439.0 | 1439.0 | 155.3 | 155.3 | True | 11.813 | 236.565 |
+| location | present | 500 | 6.8 | 6.8 | 10.2 | 10.2 | 281.2 | 248.6 | 157.7 | 157.7 | True | 6.683 | 65.191 |
+| direct_ingest | present | 500 | 6.8 | 6.8 | 3.1 | 3.1 | 1439.0 | 1439.0 | 157.7 | 157.7 | True | 12.57 | 385.426 |
+| location | past | 1000 | 14.9 | 14.9 | 19.1 | 19.1 | 622.9 | 549.9 | 330.4 | 330.4 | True | 11.037 | 148.51 |
+| direct_ingest | past | 1000 | 14.9 | 14.9 | 3.1 | 3.1 | 1439.0 | 1439.0 | 330.4 | 330.4 | True | 11.924 | 381.056 |
+| location | present | 1000 | 14.9 | 14.9 | 19.1 | 19.1 | 622.9 | 549.9 | 335.6 | 335.6 | True | 11.247 | 156.395 |
+| direct_ingest | present | 1000 | 14.9 | 14.9 | 3.1 | 3.1 | 1439.0 | 1439.0 | 335.6 | 335.6 | True | 12.79 | 371.772 |
+| location | past | 1500 | 23.1 | 23.1 | 30.8 | 30.8 | 1024.4 | 917.0 | 554.0 | 554.0 | True | 18.357 | 262.261 |
+| direct_ingest | past | 1500 | 23.1 | 23.1 | 3.1 | 3.1 | 1439.0 | 1439.0 | 554.0 | 554.0 | True | 11.354 | 387.924 |
+| location | present | 1500 | 23.1 | 23.1 | 30.8 | 30.8 | 1024.4 | 917.0 | 562.9 | 562.9 | True | 19.517 | 209.781 |
+| direct_ingest | present | 1500 | 23.1 | 23.1 | 3.1 | 3.1 | 1439.0 | 1439.0 | 562.9 | 562.9 | True | 13.383 | 243.106 |
+| location | past | 2000 | 30.7 | 30.7 | 43.8 | 43.8 | 1661.8 | 1448.3 | 871.3 | 871.3 | True | 20.472 | 372.854 |
+| direct_ingest | past | 2000 | 30.7 | 30.7 | 3.1 | 3.1 | 1439.0 | 1439.0 | 871.3 | 871.3 | True | 12.398 | 238.674 |
+| location | present | 2000 | 30.7 | 30.7 | 43.8 | 43.8 | 1661.8 | 1448.3 | 885.7 | 885.7 | True | 22.226 | 443.393 |
+| direct_ingest | present | 2000 | 30.7 | 30.7 | 3.1 | 3.1 | 1439.0 | 1439.0 | 885.7 | 885.7 | True | 13.251 | 241.967 |
 
 - 6 x 6 grid (500 m spacing, 300 m coverage), 60 vehicles, 1800 simulated seconds, then everything built and merged; 20 random points and speed ranges, the same at every radius and for both modes.
 - Both modes answer the same question: records whose RSU is in S. The baseline fetches and decrypts every record in the speed range, then drops those outside S; the location query searches only the regions of S. Per-point rows are in the CSV (scope = point).
@@ -329,21 +331,21 @@ no suspend), and finished at 09:10. It was active for about 2 h 20 min.
 
 | part | path | timed | build_workers | records | indexes | ingest_s | build_s | merge_s | records_per_s | us_per_record | op | median_us | p95_us |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| throughput | phase2 | separate | 1 | 32768 | 32 | 8.85 | 10.66 |  | 1679.1 | 595.6 |  |  |  |
-| throughput | phase2 | separate | 2 | 32768 | 32 | 8.96 | 11.7 |  | 1586.1 | 630.5 |  |  |  |
-| throughput | phase2 | separate | 4 | 32768 | 32 | 9.96 | 11.87 |  | 1500.5 | 666.4 |  |  |  |
-| throughput | phase2 | separate | 8 | 32768 | 32 | 9.96 | 11.98 |  | 1493.6 | 669.5 |  |  |  |
-| throughput | phase1 | separate | 1 | 32768 | 1 | 3.67 | 18.02 |  | 1510.8 | 661.9 |  |  |  |
-| throughput | phase2 | e2_ingest_total | 1 | 32768 | 16 | 9.77 | 13.49 | 10.84 | 961.1 | 1040.4 |  |  |  |
-| throughput | phase1 | e2_ingest_total | 1 | 32768 | 2 | 0.98 | 13.43 | 16.11 | 1073.9 | 931.2 |  |  |  |
-| envelope |  |  |  |  |  |  |  |  |  |  | seal | 113.1 | 123.0 |
-| envelope |  |  |  |  |  |  |  |  |  |  | open_and_verify | 154.1 | 166.6 |
-| envelope |  |  |  |  |  |  |  |  |  |  | hpke_open | 47.1 | 52.8 |
-| envelope |  |  |  |  |  |  |  |  |  |  | ed25519_verify | 97.6 | 104.8 |
-| envelope |  |  |  |  |  |  |  |  |  |  | record_hash | 3.0 | 3.7 |
+| throughput | phase2 | separate | 1 | 32768 | 32 | 11.17 | 13.65 |  | 1320.4 | 757.3 |  |  |  |
+| throughput | phase2 | separate | 2 | 32768 | 32 | 11.28 | 12.86 |  | 1357.3 | 736.8 |  |  |  |
+| throughput | phase2 | separate | 4 | 32768 | 32 | 11.32 | 14.11 |  | 1288.7 | 776.0 |  |  |  |
+| throughput | phase2 | separate | 8 | 32768 | 32 | 11.2 | 13.03 |  | 1352.7 | 739.2 |  |  |  |
+| throughput | phase1 | separate | 1 | 32768 | 1 | 2.35 | 21.35 |  | 1382.2 | 723.5 |  |  |  |
+| throughput | phase2 | e2_ingest_total | 1 | 32768 | 16 | 11.37 | 14.24 | 12.57 | 858.0 | 1165.5 |  |  |  |
+| throughput | phase1 | e2_ingest_total | 1 | 32768 | 2 | 1.09 | 15.43 | 18.81 | 927.4 | 1078.3 |  |  |  |
+| envelope |  |  |  |  |  |  |  |  |  |  | seal | 122.6 | 127.1 |
+| envelope |  |  |  |  |  |  |  |  |  |  | open_and_verify | 166.4 | 176.6 |
+| envelope |  |  |  |  |  |  |  |  |  |  | hpke_open | 51.1 | 55.0 |
+| envelope |  |  |  |  |  |  |  |  |  |  | ed25519_verify | 105.0 | 111.6 |
+| envelope |  |  |  |  |  |  |  |  |  |  | record_hash | 3.5 | 4.0 |
 
 - 32768 records over 8 regions (8 vehicles each); PCS state and cloud on SQLite on the work directory. Envelopes are sealed and Phase 1 records made before timing starts; sealing is not timed.
 - timed = separate: ingest_s: every record ingested, nothing built in between; then build_s: every staged record built into indexes; merges not run, not timed. One run per row. phase2: b_max = 1024; flush handling never builds. phase1: b_max = records + 1, because insert_many builds as soon as staging reaches b_max (P1 7.1 step 6), which would put build time inside ingest_s; the build then makes one index of every record.
 - timed = e2_ingest_total: E2 ingest_total: a stream of batches; per batch, ingest, build everything staged, then consolidate (merges cascade); all three timed and summed; median over repeats. Batches of 4096 records (16 flushes of 256, round robin over the RSUs, for phase2); s = 4 and b_max = 2^20 as in E2, so no build happens inside ingest; build_workers = 1; the row is the run with the median total of 5 after 1 warm-up. Same definition as E2's ingest_total, so the two paths and E2 compare directly.
-- Build workers run in threads; the scheme's AES, HMAC and HKDF calls are short, so the Python interpreter lock limits how much parallel builds can gain.
+- Build workers are processes (forkserver); each builds one index's encrypted dictionaries from its chunk and derived keys. The main process chooses chunks, seals and uploads payloads, uploads dictionaries and commits, one region after another, so only the dictionary part runs in parallel; the first build_all with workers > 1 also starts the pool.
 - Payload header 32 bytes; envelope 1232 bytes.

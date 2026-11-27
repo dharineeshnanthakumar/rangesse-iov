@@ -4,10 +4,10 @@
   "profile": "full",
   "repeats": 5,
   "warmup": 1,
-  "started": "2026-11-22T23:53:16+0530",
-  "duration_s": 505.8,
+  "started": "2026-11-27T23:58:28+0530",
+  "duration_s": 571.2,
   "environment": {
-    "git_commit": "27dc70ad6431f4248a21846c7cf04df64063ce01",
+    "git_commit": "32c72f42bbc32caa98ee810fe40364763b83de8c",
     "git_note": null,
     "python": "3.13.13",
     "implementation": "CPython",
@@ -289,7 +289,7 @@
     "32768 records over 8 regions (8 vehicles each); PCS state and cloud on SQLite on the work directory. Envelopes are sealed and Phase 1 records made before timing starts; sealing is not timed.",
     "timed = separate: ingest_s: every record ingested, nothing built in between; then build_s: every staged record built into indexes; merges not run, not timed. One run per row. phase2: b_max = 1024; flush handling never builds. phase1: b_max = records + 1, because insert_many builds as soon as staging reaches b_max (P1 7.1 step 6), which would put build time inside ingest_s; the build then makes one index of every record.",
     "timed = e2_ingest_total: E2 ingest_total: a stream of batches; per batch, ingest, build everything staged, then consolidate (merges cascade); all three timed and summed; median over repeats. Batches of 4096 records (16 flushes of 256, round robin over the RSUs, for phase2); s = 4 and b_max = 2^20 as in E2, so no build happens inside ingest; build_workers = 1; the row is the run with the median total of 5 after 1 warm-up. Same definition as E2's ingest_total, so the two paths and E2 compare directly.",
-    "Build workers run in threads; the scheme's AES, HMAC and HKDF calls are short, so the Python interpreter lock limits how much parallel builds can gain.",
+    "Build workers are processes (forkserver); each builds one index's encrypted dictionaries from its chunk and derived keys. The main process chooses chunks, seals and uploads payloads, uploads dictionaries and commits, one region after another, so only the dictionary part runs in parallel; the first build_all with workers > 1 also starts the pool.",
     "Payload header 32 bytes; envelope 1232 bytes."
   ],
   "randomness": "keys, handles and storage rids from the OS CSPRNG (not seeded)"

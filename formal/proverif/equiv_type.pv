@@ -1,0 +1,122 @@
+(* ======================================================================
+   equiv_type.pv -- Q5b: RECORD vs DELETE envelope (SEC-M1, optional)
+
+   Same protocol and abstractions as ingest.pv (see its header), with a type
+   field added to the body: body = (typ, vid, seq, rsu, payload, kack).
+   An honest vehicle's envelope carries typ = choice[RECORD, DELETE] and
+   payload = choice[speed, zero] (a DELETE has speed 0, P2 7.2 step 3).
+   ProVerif checks diff-equivalence: the attacker cannot tell which.
+
+   ABSTRACTIONS (in addition to those of ingest.pv)
+   - The PCS does not branch on typ: the ack status is the constructor
+     ackstatus(typ) (ACCEPTED vs DELETED in the real system), so both sides
+     follow the same control flow. The delete logic (P2 9.1), DELETE_REFUSED
+     and the handle carried in DELETE's data field are not modelled.
+   - HPKE = ideal public-key encryption; Ed25519 = ideal signature;
+     ack = ideal AEAD with associated data; SHA-256 = free hash h.
+   - seq fresh per envelope; no counters, no (vid, seq) table, no chain, gap,
+     batching or timing.
+   - Honest RSU over private channels ch_good / ch_good_ack; compromised RSU
+     rsu_bad's link is the public channel c.
+   - No events or correspondence queries in this file.
+   ====================================================================== *)
+
+free c: channel.
+free ch_good: channel [private].
+free ch_good_ack: channel [private].
+
+type skey.  type pkey.
+type sskey. type spkey.
+type key.
+type rand.  type nonce.
+
+fun pk(skey): pkey.
+fun aenc(bitstring, pkey, rand): bitstring.
+reduc forall m: bitstring, sk: skey, r: rand;
+  adec(aenc(m, pk(sk), r), sk) = m.
+
+fun spk(sskey): spkey.
+fun sign(bitstring, sskey): bitstring.
+reduc forall m: bitstring, ssk: sskey;
+  verify(sign(m, ssk), spk(ssk), m) = true.
+reduc forall m: bitstring, ssk: sskey;
+  getmess(sign(m, ssk)) = m.
+
+fun senc(bitstring, key, bitstring, nonce): bitstring.
+reduc forall m: bitstring, k: key, ad: bitstring, n: nonce;
+  sdec(senc(m, k, ad, n), k, ad) = m.
+
+fun h(bitstring): bitstring.
+
+free rsu_good, rsu_bad: bitstring.
+const RECORD, DELETE, zero: bitstring.
+fun ackstatus(bitstring): bitstring.
+
+table registry(bitstring, spkey).
+
+let VehicleSession(vid: bitstring, ssk: sskey, pkPCS: pkey) =
+  in(c, rsu: bitstring);
+  if rsu = rsu_good || rsu = rsu_bad then
+  new seq: bitstring;
+  new speed: bitstring;
+  new kack: key;
+  new r: rand;
+  let body = (choice[RECORD, DELETE], vid, seq, rsu, choice[speed, zero], kack) in
+  let env = aenc((body, sign(body, ssk)), pkPCS, r) in
+  out(c, env);
+  in(c, ack: bitstring);
+  let (=h(env), ct: bitstring) = ack in
+  let (status: bitstring, =vid, =seq, handle: bitstring) = sdec(ct, kack, h(env)) in
+  0.
+
+let HonestVehicle(pkPCS: pkey) =
+  new vid: bitstring;
+  new ssk: sskey;
+  insert registry(vid, spk(ssk));
+  out(c, (vid, spk(ssk)));
+  ! VehicleSession(vid, ssk, pkPCS).
+
+let CompromisedVehicle =
+  new vid: bitstring;
+  new ssk: sskey;
+  insert registry(vid, spk(ssk));
+  out(c, (vid, ssk)).
+
+let RSUGood =
+    (! in(c, e: bitstring); out(ch_good, e))
+  | (! in(ch_good_ack, a: bitstring); out(c, a)).
+
+let PCS(skPCS: skey, fwd: bitstring, cin: channel, cout: channel) =
+  in(cin, env: bitstring);
+  new junk: bitstring;
+  let dummy = (h(env), junk) in
+  let ((typ: bitstring, vid: bitstring, seq: bitstring, rsu: bitstring,
+        payload: bitstring, kack: key),
+       sig: bitstring) = adec(env, skPCS) in
+  (
+    get registry(=vid, vk) in
+    (
+      if verify(sig, vk, (typ, vid, seq, rsu, payload, kack)) = true then
+      (
+        if rsu <> fwd then out(cout, dummy)
+        else
+          new handle: bitstring;
+          new n: nonce;
+          out(cout, (h(env), senc((ackstatus(typ), vid, seq, handle), kack, h(env), n)))
+      )
+      else out(cout, dummy)
+    )
+    else out(cout, dummy)
+  )
+  else out(cout, dummy).
+
+process
+  new skPCS: skey;
+  out(c, pk(skPCS));
+  (
+      (! HonestVehicle(pk(skPCS)))
+    | (! CompromisedVehicle)
+    | RSUGood
+    | (! PCS(skPCS, rsu_good, ch_good, ch_good_ack))
+    | (! PCS(skPCS, rsu_bad, c, c))
+  )

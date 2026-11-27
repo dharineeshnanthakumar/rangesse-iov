@@ -1,0 +1,226 @@
+Biprocess 0 (that is, the initial process):
+{1}new skPCS: skey;
+{2}out(c, pk(skPCS));
+(
+    {3}!
+    {4}let pkPCS: pkey = pk(skPCS) in
+    {5}new vid: bitstring;
+    {6}new ssk: sskey;
+    {7}insert registry(vid,spk(ssk));
+    {8}out(c, (vid,spk(ssk)));
+    {9}!
+    {10}let vid_1: bitstring = vid in
+    {11}let ssk_1: sskey = ssk in
+    {12}in(c, rsu: bitstring);
+    {13}if ((rsu = rsu_good) || (rsu = rsu_bad)) then
+    {14}new seq: bitstring;
+    {15}new speed: bitstring;
+    {16}new kack: key;
+    {17}new r: rand;
+    {18}let body: bitstring = (choice[RECORD,DELETE],vid_1,seq,rsu,choice[speed,zero],kack) in
+    {19}let env: bitstring = aenc((body,sign(body,ssk_1)),pkPCS,r) in
+    {20}out(c, env);
+    {21}in(c, ack: bitstring);
+    {22}let (=h(env),ct: bitstring) = ack in
+    {23}let (status: bitstring,=vid_1,=seq,handle: bitstring) = sdec(ct,kack,h(env)) in
+    0
+) | (
+    {24}!
+    {25}new vid_2: bitstring;
+    {26}new ssk_2: sskey;
+    {27}insert registry(vid_2,spk(ssk_2));
+    {28}out(c, (vid_2,ssk_2))
+) | (
+    {29}!
+    {30}in(c, e: bitstring);
+    {31}out(ch_good, e)
+) | (
+    {32}!
+    {33}in(ch_good_ack, a: bitstring);
+    {34}out(c, a)
+) | (
+    {35}!
+    {36}let skPCS_1: skey = skPCS in
+    {37}let fwd: bitstring = rsu_good in
+    {38}let cin: channel = ch_good in
+    {39}let cout: channel = ch_good_ack in
+    {40}in(cin, env_1: bitstring);
+    {41}new junk: bitstring;
+    {42}let dummy: bitstring = (h(env_1),junk) in
+    {43}let ((typ: bitstring,vid_3: bitstring,seq_1: bitstring,rsu_1: bitstring,payload: bitstring,kack_1: key),sig: bitstring) = adec(env_1,skPCS_1) in
+    (
+        {52}get registry(=vid_3,vk: spkey) in
+        (
+            {44}if (verify(sig,vk,(typ,vid_3,seq_1,rsu_1,payload,kack_1)) = true) then
+            (
+                {45}if (rsu_1 ≠ fwd) then
+                    {46}out(cout, dummy)
+                else
+                    {47}new handle_1: bitstring;
+                    {48}new n: nonce;
+                    {49}out(cout, (h(env_1),senc((ackstatus(typ),vid_3,seq_1,handle_1),kack_1,h(env_1),n)))
+            )
+            else
+                {50}out(cout, dummy)
+        )
+        else
+            {51}out(cout, dummy)
+    )
+    else
+        {53}out(cout, dummy)
+) | (
+    {54}!
+    {55}let skPCS_2: skey = skPCS in
+    {56}let fwd_1: bitstring = rsu_bad in
+    {57}let cin_1: channel = c in
+    {58}let cout_1: channel = c in
+    {59}in(cin_1, env_2: bitstring);
+    {60}new junk_1: bitstring;
+    {61}let dummy_1: bitstring = (h(env_2),junk_1) in
+    {62}let ((typ_1: bitstring,vid_4: bitstring,seq_2: bitstring,rsu_2: bitstring,payload_1: bitstring,kack_2: key),sig_1: bitstring) = adec(env_2,skPCS_2) in
+    (
+        {71}get registry(=vid_4,vk_1: spkey) in
+        (
+            {63}if (verify(sig_1,vk_1,(typ_1,vid_4,seq_2,rsu_2,payload_1,kack_2)) = true) then
+            (
+                {64}if (rsu_2 ≠ fwd_1) then
+                    {65}out(cout_1, dummy_1)
+                else
+                    {66}new handle_2: bitstring;
+                    {67}new n_1: nonce;
+                    {68}out(cout_1, (h(env_2),senc((ackstatus(typ_1),vid_4,seq_2,handle_2),kack_2,h(env_2),n_1)))
+            )
+            else
+                {69}out(cout_1, dummy_1)
+        )
+        else
+            {70}out(cout_1, dummy_1)
+    )
+    else
+        {72}out(cout_1, dummy_1)
+)
+
+-- Observational equivalence in biprocess 1 (that is, biprocess 0, with let moved downwards):
+{1}new skPCS: skey;
+{2}out(c, pk(skPCS));
+(
+    {3}!
+    {5}new vid: bitstring;
+    {6}new ssk: sskey;
+    {7}insert registry(vid,spk(ssk));
+    {8}out(c, (vid,spk(ssk)));
+    {9}!
+    {12}in(c, rsu: bitstring);
+    {13}if ((rsu = rsu_good) || (rsu = rsu_bad)) then
+    {14}new seq: bitstring;
+    {15}new speed: bitstring;
+    {16}new kack: key;
+    {17}new r: rand;
+    {10}let vid_1: bitstring = vid in
+    {18}let body: bitstring = (choice[RECORD,DELETE],vid_1,seq,rsu,choice[speed,zero],kack) in
+    {11}let ssk_1: sskey = ssk in
+    {4}let pkPCS: pkey = pk(skPCS) in
+    {19}let env: bitstring = aenc((body,sign(body,ssk_1)),pkPCS,r) in
+    {20}out(c, env);
+    {21}in(c, ack: bitstring);
+    {22}let (=h(env),ct: bitstring) = ack in
+    {23}let (status: bitstring,=vid_1,=seq,handle: bitstring) = sdec(ct,kack,h(env)) in
+    0
+) | (
+    {24}!
+    {25}new vid_2: bitstring;
+    {26}new ssk_2: sskey;
+    {27}insert registry(vid_2,spk(ssk_2));
+    {28}out(c, (vid_2,ssk_2))
+) | (
+    {29}!
+    {30}in(c, e: bitstring);
+    {31}out(ch_good, e)
+) | (
+    {32}!
+    {33}in(ch_good_ack, a: bitstring);
+    {34}out(c, a)
+) | (
+    {35}!
+    {38}let cin: channel = ch_good in
+    {40}in(cin, env_1: bitstring);
+    {41}new junk: bitstring;
+    {42}let dummy: bitstring = (h(env_1),junk) in
+    {39}let cout: channel = ch_good_ack in
+    {36}let skPCS_1: skey = skPCS in
+    {43}let ((typ: bitstring,vid_3: bitstring,seq_1: bitstring,rsu_1: bitstring,payload: bitstring,kack_1: key),sig: bitstring) = adec(env_1,skPCS_1) in
+    (
+        {52}get registry(=vid_3,vk: spkey) in
+        (
+            {44}if (verify(sig,vk,(typ,vid_3,seq_1,rsu_1,payload,kack_1)) = true) then
+            (
+                {37}let fwd: bitstring = rsu_good in
+                {45}if (rsu_1 ≠ fwd) then
+                    {46}out(cout, dummy)
+                else
+                    {47}new handle_1: bitstring;
+                    {48}new n: nonce;
+                    {49}out(cout, (h(env_1),senc((ackstatus(typ),vid_3,seq_1,handle_1),kack_1,h(env_1),n)))
+            )
+            else
+                {50}out(cout, dummy)
+        )
+        else
+            {51}out(cout, dummy)
+    )
+    else
+        {53}out(cout, dummy)
+) | (
+    {54}!
+    {57}let cin_1: channel = c in
+    {59}in(cin_1, env_2: bitstring);
+    {60}new junk_1: bitstring;
+    {61}let dummy_1: bitstring = (h(env_2),junk_1) in
+    {58}let cout_1: channel = c in
+    {55}let skPCS_2: skey = skPCS in
+    {62}let ((typ_1: bitstring,vid_4: bitstring,seq_2: bitstring,rsu_2: bitstring,payload_1: bitstring,kack_2: key),sig_1: bitstring) = adec(env_2,skPCS_2) in
+    (
+        {71}get registry(=vid_4,vk_1: spkey) in
+        (
+            {63}if (verify(sig_1,vk_1,(typ_1,vid_4,seq_2,rsu_2,payload_1,kack_2)) = true) then
+            (
+                {56}let fwd_1: bitstring = rsu_bad in
+                {64}if (rsu_2 ≠ fwd_1) then
+                    {65}out(cout_1, dummy_1)
+                else
+                    {66}new handle_2: bitstring;
+                    {67}new n_1: nonce;
+                    {68}out(cout_1, (h(env_2),senc((ackstatus(typ_1),vid_4,seq_2,handle_2),kack_2,h(env_2),n_1)))
+            )
+            else
+                {69}out(cout_1, dummy_1)
+        )
+        else
+            {70}out(cout_1, dummy_1)
+    )
+    else
+        {72}out(cout_1, dummy_1)
+)
+
+Translating the process into Horn clauses...
+Termination warning: v ≠ v_1 && attacker2(v_2,v) && attacker2(v_2,v_1) -> bad
+Selecting 0
+Termination warning: v ≠ v_1 && attacker2(v,v_2) && attacker2(v_1,v_2) -> bad
+Selecting 0
+Completing...
+Termination warning: v ≠ v_1 && attacker2(v_2,v) && attacker2(v_2,v_1) -> bad
+Selecting 0
+Termination warning: v ≠ v_1 && attacker2(v,v_2) && attacker2(v_1,v_2) -> bad
+Selecting 0
+200 rules inserted. Base: 191 rules (44 with conclusion selected). Queue: 39 rules.
+400 rules inserted. Base: 329 rules (67 with conclusion selected). Queue: 7 rules.
+RESULT Observational equivalence is true.
+
+--------------------------------------------------------------
+Verification summary:
+
+Observational equivalence is true.
+
+--------------------------------------------------------------
+
+wall_time_s=0.04 exit=0

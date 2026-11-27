@@ -1,0 +1,761 @@
+Process 0 (that is, the initial process):
+{1}new skPCS: skey;
+{2}out(c, pk(skPCS));
+(
+    {3}!
+    {4}let pkPCS: pkey = pk(skPCS) in
+    {5}new vid: bitstring;
+    {6}new ssk: sskey;
+    {7}insert registry(vid,spk(ssk));
+    {8}out(c, (vid,spk(ssk)));
+    {9}!
+    {10}let vid_1: bitstring = vid in
+    {11}let ssk_1: sskey = ssk in
+    {12}in(c, rsu: bitstring);
+    {13}if ((rsu = rsu_good) || (rsu = rsu_bad)) then
+    {14}new seq: bitstring;
+    {15}new speed: bitstring;
+    {16}new kack: key;
+    {17}new r: rand;
+    {18}let body: bitstring = (vid_1,seq,rsu,speed,kack) in
+    {19}let env: bitstring = aenc((body,sign(body,ssk_1)),pkPCS,r) in
+    {20}event VehicleSend(vid_1,seq,rsu,speed,kack);
+    {21}out(c, env);
+    {22}in(c, ack: bitstring);
+    {23}let (=h(env),ct: bitstring) = ack in
+    {24}let (status: bitstring,=vid_1,=seq,handle: bitstring) = sdec(ct,kack,h(env)) in
+    {25}event VehicleAcceptAck(vid_1,seq,status,handle,kack)
+) | (
+    {26}!
+    {27}new vid_2: bitstring;
+    {28}new ssk_2: sskey;
+    {29}event Compromised(vid_2);
+    {30}insert registry(vid_2,spk(ssk_2));
+    {31}out(c, (vid_2,ssk_2))
+) | (
+    {32}!
+    {33}in(c, e: bitstring);
+    {34}out(ch_good, e)
+) | (
+    {35}!
+    {36}in(ch_good_ack, a: bitstring);
+    {37}out(c, a)
+) | (
+    {38}!
+    {39}let skPCS_1: skey = skPCS in
+    {40}let fwd: bitstring = rsu_good in
+    {41}let cin: channel = ch_good in
+    {42}let cout: channel = ch_good_ack in
+    {43}in(cin, env_1: bitstring);
+    {44}new junk: bitstring;
+    {45}let dummy: bitstring = (h(env_1),junk) in
+    {46}let ((vid_3: bitstring,seq_1: bitstring,rsu_1: bitstring,speed_rx: bitstring,kack_rx: key),sig: bitstring) = adec(env_1,skPCS_1) in
+    (
+        {58}get registry(=vid_3,vk: spkey) in
+        (
+            {47}if (verify(sig,vk,(vid_3,seq_1,rsu_1,speed_rx,kack_rx)) = true) then
+            (
+                {48}if (rsu_1 ≠ fwd) then
+                    {49}event OriginMismatch(fwd,rsu_1);
+                    {50}out(cout, dummy)
+                else
+                    {51}event PCSIngest(vid_3,seq_1,fwd,speed_rx,kack_rx);
+                    {52}new handle_1: bitstring;
+                    {53}event PCSAck(vid_3,seq_1,accepted,handle_1,kack_rx);
+                    {54}new n: nonce;
+                    {55}out(cout, (h(env_1),senc((accepted,vid_3,seq_1,handle_1),kack_rx,h(env_1),n)))
+            )
+            else
+                {56}out(cout, dummy)
+        )
+        else
+            {57}out(cout, dummy)
+    )
+    else
+        {59}out(cout, dummy)
+) | (
+    {60}!
+    {61}let skPCS_2: skey = skPCS in
+    {62}let fwd_1: bitstring = rsu_bad in
+    {63}let cin_1: channel = c in
+    {64}let cout_1: channel = c in
+    {65}in(cin_1, env_2: bitstring);
+    {66}new junk_1: bitstring;
+    {67}let dummy_1: bitstring = (h(env_2),junk_1) in
+    {68}let ((vid_4: bitstring,seq_2: bitstring,rsu_2: bitstring,speed_rx_1: bitstring,kack_rx_1: key),sig_1: bitstring) = adec(env_2,skPCS_2) in
+    (
+        {80}get registry(=vid_4,vk_1: spkey) in
+        (
+            {69}if (verify(sig_1,vk_1,(vid_4,seq_2,rsu_2,speed_rx_1,kack_rx_1)) = true) then
+            (
+                {70}if (rsu_2 ≠ fwd_1) then
+                    {71}event OriginMismatch(fwd_1,rsu_2);
+                    {72}out(cout_1, dummy_1)
+                else
+                    {73}event PCSIngest(vid_4,seq_2,fwd_1,speed_rx_1,kack_rx_1);
+                    {74}new handle_2: bitstring;
+                    {75}event PCSAck(vid_4,seq_2,accepted,handle_2,kack_rx_1);
+                    {76}new n_1: nonce;
+                    {77}out(cout_1, (h(env_2),senc((accepted,vid_4,seq_2,handle_2),kack_rx_1,h(env_2),n_1)))
+            )
+            else
+                {78}out(cout_1, dummy_1)
+        )
+        else
+            {79}out(cout_1, dummy_1)
+    )
+    else
+        {81}out(cout_1, dummy_1)
+)
+
+--  Process 1 (that is, process 0, encoded for secret kack, secret speed, with let moved downwards):
+{1}new skPCS: skey;
+{2}out(c, pk(skPCS));
+(
+    {3}!
+    {5}new vid: bitstring;
+    {6}new ssk: sskey;
+    {7}insert registry(vid,spk(ssk));
+    {8}out(c, (vid,spk(ssk)));
+    {9}!
+    {12}in(c, rsu: bitstring);
+    {13}if ((rsu = rsu_good) || (rsu = rsu_bad)) then
+    {14}new seq: bitstring;
+    {15}new speed: bitstring;
+    {16}event speed_contains(speed);
+    {17}new kack: key;
+    {18}event kack_contains(kack);
+    {19}new r: rand;
+    {10}let vid_1: bitstring = vid in
+    {22}event VehicleSend(vid_1,seq,rsu,speed,kack);
+    {20}let body: bitstring = (vid_1,seq,rsu,speed,kack) in
+    {11}let ssk_1: sskey = ssk in
+    {4}let pkPCS: pkey = pk(skPCS) in
+    {21}let env: bitstring = aenc((body,sign(body,ssk_1)),pkPCS,r) in
+    {23}out(c, env);
+    {24}in(c, ack: bitstring);
+    {25}let (=h(env),ct: bitstring) = ack in
+    {26}let (status: bitstring,=vid_1,=seq,handle: bitstring) = sdec(ct,kack,h(env)) in
+    {27}event VehicleAcceptAck(vid_1,seq,status,handle,kack)
+) | (
+    {28}!
+    {29}new vid_2: bitstring;
+    {30}new ssk_2: sskey;
+    {31}event Compromised(vid_2);
+    {32}insert registry(vid_2,spk(ssk_2));
+    {33}out(c, (vid_2,ssk_2))
+) | (
+    {34}!
+    {35}in(c, e: bitstring);
+    {36}out(ch_good, e)
+) | (
+    {37}!
+    {38}in(ch_good_ack, a: bitstring);
+    {39}out(c, a)
+) | (
+    {40}!
+    {43}let cin: channel = ch_good in
+    {45}in(cin, env_1: bitstring);
+    {46}new junk: bitstring;
+    {47}let dummy: bitstring = (h(env_1),junk) in
+    {44}let cout: channel = ch_good_ack in
+    {41}let skPCS_1: skey = skPCS in
+    {48}let ((vid_3: bitstring,seq_1: bitstring,rsu_1: bitstring,speed_rx: bitstring,kack_rx: key),sig: bitstring) = adec(env_1,skPCS_1) in
+    (
+        {49}get registry(=vid_3,vk: spkey) in
+        (
+            {50}if (verify(sig,vk,(vid_3,seq_1,rsu_1,speed_rx,kack_rx)) = true) then
+            (
+                {42}let fwd: bitstring = rsu_good in
+                {51}if (rsu_1 ≠ fwd) then
+                    {52}event OriginMismatch(fwd,rsu_1);
+                    {53}out(cout, dummy)
+                else
+                    {54}event PCSIngest(vid_3,seq_1,fwd,speed_rx,kack_rx);
+                    {55}new handle_1: bitstring;
+                    {56}event PCSAck(vid_3,seq_1,accepted,handle_1,kack_rx);
+                    {57}new n: nonce;
+                    {58}out(cout, (h(env_1),senc((accepted,vid_3,seq_1,handle_1),kack_rx,h(env_1),n)))
+            )
+            else
+                {59}out(cout, dummy)
+        )
+        else
+            {60}out(cout, dummy)
+    )
+    else
+        {61}out(cout, dummy)
+) | (
+    {62}!
+    {65}let cin_1: channel = c in
+    {67}in(cin_1, env_2: bitstring);
+    {68}new junk_1: bitstring;
+    {69}let dummy_1: bitstring = (h(env_2),junk_1) in
+    {66}let cout_1: channel = c in
+    {63}let skPCS_2: skey = skPCS in
+    {70}let ((vid_4: bitstring,seq_2: bitstring,rsu_2: bitstring,speed_rx_1: bitstring,kack_rx_1: key),sig_1: bitstring) = adec(env_2,skPCS_2) in
+    (
+        {71}get registry(=vid_4,vk_1: spkey) in
+        (
+            {72}if (verify(sig_1,vk_1,(vid_4,seq_2,rsu_2,speed_rx_1,kack_rx_1)) = true) then
+            (
+                {64}let fwd_1: bitstring = rsu_bad in
+                {73}if (rsu_2 ≠ fwd_1) then
+                    {74}event OriginMismatch(fwd_1,rsu_2);
+                    {75}out(cout_1, dummy_1)
+                else
+                    {76}event PCSIngest(vid_4,seq_2,fwd_1,speed_rx_1,kack_rx_1);
+                    {77}new handle_2: bitstring;
+                    {78}event PCSAck(vid_4,seq_2,accepted,handle_2,kack_rx_1);
+                    {79}new n_1: nonce;
+                    {80}out(cout_1, (h(env_2),senc((accepted,vid_4,seq_2,handle_2),kack_rx_1,h(env_2),n_1)))
+            )
+            else
+                {81}out(cout_1, dummy_1)
+        )
+        else
+            {82}out(cout_1, dummy_1)
+    )
+    else
+        {83}out(cout_1, dummy_1)
+)
+
+-- Query secret speed encoded as not (event(speed_contains(v)) && attacker(v)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query secret speed
+RESULT secret speed is true.
+-- Query secret kack encoded as not (event(kack_contains(v)) && attacker(v)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query secret kack
+RESULT secret kack is true.
+-- Query event(PCSIngest(v,s,f,m,k)) ==> event(VehicleSend(v,s,f,m,k)) || event(Compromised(v)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query event(PCSIngest(v,s,f,m,k)) ==> event(VehicleSend(v,s,f,m,k)) || event(Compromised(v))
+goal reachable: attacker(s) && attacker(m) && attacker(k) && b-event(Compromised(vid_5)) -> event(PCSIngest(vid_5,s,rsu_bad[],m,k))
+Abbreviations:
+vid_5 = vid_2[!1 = @sid]
+goal reachable: attacker(s) && attacker(m) && attacker(k) && b-event(Compromised(vid_5)) -> event(PCSIngest(vid_5,s,rsu_good[],m,k))
+Abbreviations:
+vid_5 = vid_2[!1 = @sid]
+goal reachable: b-event(VehicleSend(vid_5,seq_3,rsu_bad[],speed_1,kack_1)) -> event(PCSIngest(vid_5,seq_3,rsu_bad[],speed_1,kack_1))
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+speed_1 = speed[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+goal reachable: b-event(VehicleSend(vid_5,seq_3,rsu_good[],speed_1,kack_1)) -> event(PCSIngest(vid_5,seq_3,rsu_good[],speed_1,kack_1))
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+speed_1 = speed[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+RESULT event(PCSIngest(v,s,f,m,k)) ==> event(VehicleSend(v,s,f,m,k)) || event(Compromised(v)) is true.
+-- Query inj-event(VehicleAcceptAck(v,s,st,hd,k)) ==> inj-event(PCSAck(v,s,st,hd,k)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query inj-event(VehicleAcceptAck(v,s,st,hd,k)) ==> inj-event(PCSAck(v,s,st,hd,k))
+goal reachable: b-inj-event(PCSAck(vid_5,seq_3,accepted,handle_3,kack_1),@occ78_1) -> inj-event(VehicleAcceptAck(vid_5,seq_3,accepted,handle_3,kack_1),@occ27_1)
+The hypothesis occurs strictly before the conclusion.
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+ssk_3 = ssk[!1 = @sid]
+speed_1 = speed[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+r_1 = r[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+handle_3 = handle_2[vk_1 = spk(ssk_3),env_2 = aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1),!1 = @sid_2]
+n_2 = n_1[vk_1 = spk(ssk_3),env_2 = aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1),!1 = @sid_2]
+@occ27_1 = @occ27[ack = (h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2)),rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+@occ78_1 = @occ78[vk_1 = spk(ssk_3),env_2 = aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1),!1 = @sid_2]
+goal reachable: b-inj-event(PCSAck(vid_5,seq_3,accepted,handle_3,kack_1),@occ56_1) -> inj-event(VehicleAcceptAck(vid_5,seq_3,accepted,handle_3,kack_1),@occ27_1)
+The hypothesis occurs strictly before the conclusion.
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+ssk_3 = ssk[!1 = @sid]
+speed_1 = speed[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+r_1 = r[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+handle_3 = handle_1[vk = spk(ssk_3),env_1 = aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1),!1 = @sid_2]
+n_2 = n[vk = spk(ssk_3),env_1 = aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1),!1 = @sid_2]
+@occ27_1 = @occ27[ack = (h(aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2)),rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+@occ56_1 = @occ56[vk = spk(ssk_3),env_1 = aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1),!1 = @sid_2]
+RESULT inj-event(VehicleAcceptAck(v,s,st,hd,k)) ==> inj-event(PCSAck(v,s,st,hd,k)) is true.
+-- Query event(PCSIngest(v,s,f,m,k)) ==> event(VehicleSend(v,s,f,m',k')) || event(Compromised(v)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query event(PCSIngest(v,s,f,m,k)) ==> event(VehicleSend(v,s,f,m',k')) || event(Compromised(v))
+goal reachable: attacker(s) && attacker(m) && attacker(k) && b-event(Compromised(vid_5)) -> event(PCSIngest(vid_5,s,rsu_bad[],m,k))
+Abbreviations:
+vid_5 = vid_2[!1 = @sid]
+goal reachable: attacker(s) && attacker(m) && attacker(k) && b-event(Compromised(vid_5)) -> event(PCSIngest(vid_5,s,rsu_good[],m,k))
+Abbreviations:
+vid_5 = vid_2[!1 = @sid]
+goal reachable: b-event(VehicleSend(vid_5,seq_3,rsu_bad[],speed_1,kack_1)) -> event(PCSIngest(vid_5,seq_3,rsu_bad[],speed_1,kack_1))
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+speed_1 = speed[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+goal reachable: b-event(VehicleSend(vid_5,seq_3,rsu_good[],speed_1,kack_1)) -> event(PCSIngest(vid_5,seq_3,rsu_good[],speed_1,kack_1))
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+speed_1 = speed[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+RESULT event(PCSIngest(v,s,f,m,k)) ==> event(VehicleSend(v,s,f,m',k')) || event(Compromised(v)) is true.
+-- Query event(PCSIngest(v,s,rsu_bad[],m,k)) ==> event(VehicleSend(v,s,rsu_bad[],m',k')) || event(Compromised(v)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query event(PCSIngest(v,s,rsu_bad[],m,k)) ==> event(VehicleSend(v,s,rsu_bad[],m',k')) || event(Compromised(v))
+goal reachable: attacker(s) && attacker(m) && attacker(k) && b-event(Compromised(vid_5)) -> event(PCSIngest(vid_5,s,rsu_bad[],m,k))
+Abbreviations:
+vid_5 = vid_2[!1 = @sid]
+goal reachable: b-event(VehicleSend(vid_5,seq_3,rsu_bad[],speed_1,kack_1)) -> event(PCSIngest(vid_5,seq_3,rsu_bad[],speed_1,kack_1))
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+speed_1 = speed[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+RESULT event(PCSIngest(v,s,rsu_bad[],m,k)) ==> event(VehicleSend(v,s,rsu_bad[],m',k')) || event(Compromised(v)) is true.
+-- Query not (event(VehicleSend(v,s,rsu_good[],m,k)) && event(PCSIngest(v,s,rsu_good[],m,k))) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query not (event(VehicleSend(v,s,rsu_good[],m,k)) && event(PCSIngest(v,s,rsu_good[],m,k)))
+goal reachable: event(VehicleSend(vid_5,seq_3,rsu_good[],speed_1,kack_1)) && event(PCSIngest(vid_5,seq_3,rsu_good[],speed_1,kack_1))
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+speed_1 = speed[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+
+Derivation:
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+speed_1 = speed[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+ssk_3 = ssk[!1 = @sid]
+r_1 = r[rsu = rsu_good[],!2 = @sid_1,!1 = @sid]
+
+1. The attacker initially knows rsu_good[].
+attacker(rsu_good[]).
+
+2. The message rsu_good[] that the attacker may have by 1 may be received at input {12}.
+So the message aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1) may be sent to the attacker at output {23}.
+attacker(aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)).
+
+3. The message aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1) that the attacker may have by 2 may be received at input {35}.
+So the message aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1) may be sent on channel ch_good[] at output {36}.
+mess(ch_good[],aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)).
+
+4. The entry registry(vid_5,spk(ssk_3)) may be inserted in a table at insert {7}.
+table(registry(vid_5,spk(ssk_3))).
+
+5. The message aenc(((vid_5,seq_3,rsu_good[],speed_1,kack_1),sign((vid_5,seq_3,rsu_good[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1) that may be sent on channel ch_good[] by 3 may be received at input {45}.
+The entry registry(vid_5,spk(ssk_3)) that may be in a table by 4 may be read at get {49}.
+So event PCSIngest(vid_5,seq_3,rsu_good[],speed_1,kack_1) may be executed at {54}.
+event(PCSIngest(vid_5,seq_3,rsu_good[],speed_1,kack_1)).
+
+6. The message rsu_good[] that the attacker may have by 1 may be received at input {12}.
+So event VehicleSend(vid_5,seq_3,rsu_good[],speed_1,kack_1) may be executed at {22}.
+event(VehicleSend(vid_5,seq_3,rsu_good[],speed_1,kack_1)).
+
+7. By 6, event(VehicleSend(vid_5,seq_3,rsu_good[],speed_1,kack_1)).
+By 5, event(PCSIngest(vid_5,seq_3,rsu_good[],speed_1,kack_1)).
+The goals are reached, combined in the following fact:
+event(VehicleSend(vid_5,seq_3,rsu_good[],speed_1,kack_1)) && event(PCSIngest(vid_5,seq_3,rsu_good[],speed_1,kack_1)).
+
+
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+new skPCS: skey creating skPCS_3 at {1}
+
+out(c, ~M) with ~M = pk(skPCS_3) at {2}
+
+new vid: bitstring creating vid_6 at {5} in copy a_1
+
+new ssk: sskey creating ssk_4 at {6} in copy a_1
+
+insert registry(vid_6,spk(ssk_4)) at {7} in copy a_1
+
+out(c, (~M_1,~M_2)) with ~M_1 = vid_6, ~M_2 = spk(ssk_4) at {8} in copy a_1
+
+in(c, rsu_good) at {12} in copy a_1, a_2
+
+new seq: bitstring creating seq_4 at {14} in copy a_1, a_2
+
+new speed: bitstring creating speed_2 at {15} in copy a_1, a_2
+
+event speed_contains(speed_2) at {16} in copy a_1, a_2
+
+new kack: key creating kack_2 at {17} in copy a_1, a_2
+
+event kack_contains(kack_2) at {18} in copy a_1, a_2
+
+new r: rand creating r_2 at {19} in copy a_1, a_2
+
+event VehicleSend(vid_6,seq_4,rsu_good,speed_2,kack_2) at {22} in copy a_1, a_2 (goal)
+
+out(c, ~M_3) with ~M_3 = aenc(((vid_6,seq_4,rsu_good,speed_2,kack_2),sign((vid_6,seq_4,rsu_good,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2) at {23} in copy a_1, a_2
+
+in(c, ~M_3) with ~M_3 = aenc(((vid_6,seq_4,rsu_good,speed_2,kack_2),sign((vid_6,seq_4,rsu_good,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2) at {35} in copy a_3
+
+out(ch_good, aenc(((vid_6,seq_4,rsu_good,speed_2,kack_2),sign((vid_6,seq_4,rsu_good,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2)) at {36} in copy a_3 received at {45} in copy a_4
+
+new junk: bitstring creating junk_2 at {46} in copy a_4
+
+get registry(vid_6,spk(ssk_4)) at {49} in copy a_4
+
+event PCSIngest(vid_6,seq_4,rsu_good,speed_2,kack_2) at {54} in copy a_4 (goal)
+
+The event VehicleSend(vid_6,seq_4,rsu_good,speed_2,kack_2) is executed at {22} in copy a_1, a_2.
+The event PCSIngest(vid_6,seq_4,rsu_good,speed_2,kack_2) is executed at {54} in copy a_4.
+A trace has been found.
+RESULT not (event(VehicleSend(v,s,rsu_good[],m,k)) && event(PCSIngest(v,s,rsu_good[],m,k))) is false.
+-- Query not (event(VehicleSend(v,s,rsu_bad[],m,k)) && event(PCSIngest(v,s,rsu_bad[],m,k))) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query not (event(VehicleSend(v,s,rsu_bad[],m,k)) && event(PCSIngest(v,s,rsu_bad[],m,k)))
+goal reachable: event(VehicleSend(vid_5,seq_3,rsu_bad[],speed_1,kack_1)) && event(PCSIngest(vid_5,seq_3,rsu_bad[],speed_1,kack_1))
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+speed_1 = speed[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+
+Derivation:
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+speed_1 = speed[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+ssk_3 = ssk[!1 = @sid]
+r_1 = r[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+
+1. The attacker initially knows rsu_bad[].
+attacker(rsu_bad[]).
+
+2. The message rsu_bad[] that the attacker may have by 1 may be received at input {12}.
+So the message aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1) may be sent to the attacker at output {23}.
+attacker(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)).
+
+3. The entry registry(vid_5,spk(ssk_3)) may be inserted in a table at insert {7}.
+table(registry(vid_5,spk(ssk_3))).
+
+4. The message aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1) that the attacker may have by 2 may be received at input {67}.
+The entry registry(vid_5,spk(ssk_3)) that may be in a table by 3 may be read at get {71}.
+So event PCSIngest(vid_5,seq_3,rsu_bad[],speed_1,kack_1) may be executed at {76}.
+event(PCSIngest(vid_5,seq_3,rsu_bad[],speed_1,kack_1)).
+
+5. The message rsu_bad[] that the attacker may have by 1 may be received at input {12}.
+So event VehicleSend(vid_5,seq_3,rsu_bad[],speed_1,kack_1) may be executed at {22}.
+event(VehicleSend(vid_5,seq_3,rsu_bad[],speed_1,kack_1)).
+
+6. By 5, event(VehicleSend(vid_5,seq_3,rsu_bad[],speed_1,kack_1)).
+By 4, event(PCSIngest(vid_5,seq_3,rsu_bad[],speed_1,kack_1)).
+The goals are reached, combined in the following fact:
+event(VehicleSend(vid_5,seq_3,rsu_bad[],speed_1,kack_1)) && event(PCSIngest(vid_5,seq_3,rsu_bad[],speed_1,kack_1)).
+
+
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+new skPCS: skey creating skPCS_3 at {1}
+
+out(c, ~M) with ~M = pk(skPCS_3) at {2}
+
+new vid: bitstring creating vid_6 at {5} in copy a_1
+
+new ssk: sskey creating ssk_4 at {6} in copy a_1
+
+insert registry(vid_6,spk(ssk_4)) at {7} in copy a_1
+
+out(c, (~M_1,~M_2)) with ~M_1 = vid_6, ~M_2 = spk(ssk_4) at {8} in copy a_1
+
+in(c, rsu_bad) at {12} in copy a_1, a_2
+
+new seq: bitstring creating seq_4 at {14} in copy a_1, a_2
+
+new speed: bitstring creating speed_2 at {15} in copy a_1, a_2
+
+event speed_contains(speed_2) at {16} in copy a_1, a_2
+
+new kack: key creating kack_2 at {17} in copy a_1, a_2
+
+event kack_contains(kack_2) at {18} in copy a_1, a_2
+
+new r: rand creating r_2 at {19} in copy a_1, a_2
+
+event VehicleSend(vid_6,seq_4,rsu_bad,speed_2,kack_2) at {22} in copy a_1, a_2 (goal)
+
+out(c, ~M_3) with ~M_3 = aenc(((vid_6,seq_4,rsu_bad,speed_2,kack_2),sign((vid_6,seq_4,rsu_bad,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2) at {23} in copy a_1, a_2
+
+in(c, ~M_3) with ~M_3 = aenc(((vid_6,seq_4,rsu_bad,speed_2,kack_2),sign((vid_6,seq_4,rsu_bad,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2) at {67} in copy a_3
+
+new junk_1: bitstring creating junk_2 at {68} in copy a_3
+
+get registry(vid_6,spk(ssk_4)) at {71} in copy a_3
+
+event PCSIngest(vid_6,seq_4,rsu_bad,speed_2,kack_2) at {76} in copy a_3 (goal)
+
+The event VehicleSend(vid_6,seq_4,rsu_bad,speed_2,kack_2) is executed at {22} in copy a_1, a_2.
+The event PCSIngest(vid_6,seq_4,rsu_bad,speed_2,kack_2) is executed at {76} in copy a_3.
+A trace has been found.
+RESULT not (event(VehicleSend(v,s,rsu_bad[],m,k)) && event(PCSIngest(v,s,rsu_bad[],m,k))) is false.
+-- Query not event(VehicleAcceptAck(v,s,st,hd,k)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query not event(VehicleAcceptAck(v,s,st,hd,k))
+goal reachable: event(VehicleAcceptAck(vid_5,seq_3,accepted,handle_3,kack_1))
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+ssk_3 = ssk[!1 = @sid]
+speed_1 = speed[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+r_1 = r[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+handle_3 = handle_2[vk_1 = spk(ssk_3),env_2 = aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1),!1 = @sid_2]
+
+Derivation:
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+ssk_3 = ssk[!1 = @sid]
+speed_1 = speed[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+kack_1 = kack[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+r_1 = r[rsu = rsu_bad[],!2 = @sid_1,!1 = @sid]
+handle_3 = handle_2[vk_1 = spk(ssk_3),env_2 = aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1),!1 = @sid_2]
+n_2 = n_1[vk_1 = spk(ssk_3),env_2 = aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1),!1 = @sid_2]
+
+1. The attacker initially knows rsu_bad[].
+attacker(rsu_bad[]).
+
+2. The message rsu_bad[] that the attacker may have by 1 may be received at input {12}.
+So the message aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1) may be sent to the attacker at output {23}.
+attacker(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)).
+
+3. The entry registry(vid_5,spk(ssk_3)) may be inserted in a table at insert {7}.
+table(registry(vid_5,spk(ssk_3))).
+
+4. The message aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1) that the attacker may have by 2 may be received at input {67}.
+The entry registry(vid_5,spk(ssk_3)) that may be in a table by 3 may be read at get {71}.
+So the message (h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2)) may be sent to the attacker at output {80}.
+attacker((h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2))).
+
+5. By 4, the attacker may know (h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2)).
+Using the function 2-proj-2-tuple the attacker may obtain senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2).
+attacker(senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2)).
+
+6. By 2, the attacker may know aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1).
+Using the function h the attacker may obtain h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)).
+attacker(h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1))).
+
+7. By 6, the attacker may know h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)).
+By 5, the attacker may know senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2).
+Using the function 2-tuple the attacker may obtain (h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2)).
+attacker((h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2))).
+
+8. The message rsu_bad[] that the attacker may have by 1 may be received at input {12}.
+The message (h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_1,h(aenc(((vid_5,seq_3,rsu_bad[],speed_1,kack_1),sign((vid_5,seq_3,rsu_bad[],speed_1,kack_1),ssk_3)),pk(skPCS[]),r_1)),n_2)) that the attacker may have by 7 may be received at input {24}.
+So event VehicleAcceptAck(vid_5,seq_3,accepted,handle_3,kack_1) may be executed at {27}.
+event(VehicleAcceptAck(vid_5,seq_3,accepted,handle_3,kack_1)).
+
+9. By 8, event(VehicleAcceptAck(vid_5,seq_3,accepted,handle_3,kack_1)).
+The goal is reached, represented in the following fact:
+event(VehicleAcceptAck(vid_5,seq_3,accepted,handle_3,kack_1)).
+
+
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+new skPCS: skey creating skPCS_3 at {1}
+
+out(c, ~M) with ~M = pk(skPCS_3) at {2}
+
+new vid: bitstring creating vid_6 at {5} in copy a_1
+
+new ssk: sskey creating ssk_4 at {6} in copy a_1
+
+insert registry(vid_6,spk(ssk_4)) at {7} in copy a_1
+
+out(c, (~M_1,~M_2)) with ~M_1 = vid_6, ~M_2 = spk(ssk_4) at {8} in copy a_1
+
+in(c, rsu_bad) at {12} in copy a_1, a_2
+
+new seq: bitstring creating seq_4 at {14} in copy a_1, a_2
+
+new speed: bitstring creating speed_2 at {15} in copy a_1, a_2
+
+event speed_contains(speed_2) at {16} in copy a_1, a_2
+
+new kack: key creating kack_2 at {17} in copy a_1, a_2
+
+event kack_contains(kack_2) at {18} in copy a_1, a_2
+
+new r: rand creating r_2 at {19} in copy a_1, a_2
+
+event VehicleSend(vid_6,seq_4,rsu_bad,speed_2,kack_2) at {22} in copy a_1, a_2
+
+out(c, ~M_3) with ~M_3 = aenc(((vid_6,seq_4,rsu_bad,speed_2,kack_2),sign((vid_6,seq_4,rsu_bad,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2) at {23} in copy a_1, a_2
+
+in(c, ~M_3) with ~M_3 = aenc(((vid_6,seq_4,rsu_bad,speed_2,kack_2),sign((vid_6,seq_4,rsu_bad,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2) at {67} in copy a_3
+
+new junk_1: bitstring creating junk_2 at {68} in copy a_3
+
+get registry(vid_6,spk(ssk_4)) at {71} in copy a_3
+
+event PCSIngest(vid_6,seq_4,rsu_bad,speed_2,kack_2) at {76} in copy a_3
+
+new handle_2: bitstring creating handle_4 at {77} in copy a_3
+
+event PCSAck(vid_6,seq_4,accepted,handle_4,kack_2) at {78} in copy a_3
+
+new n_1: nonce creating n_3 at {79} in copy a_3
+
+out(c, (~M_4,~M_5)) with ~M_4 = h(aenc(((vid_6,seq_4,rsu_bad,speed_2,kack_2),sign((vid_6,seq_4,rsu_bad,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2)), ~M_5 = senc((accepted,vid_6,seq_4,handle_4),kack_2,h(aenc(((vid_6,seq_4,rsu_bad,speed_2,kack_2),sign((vid_6,seq_4,rsu_bad,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2)),n_3) at {80} in copy a_3
+
+in(c, (h(~M_3),~M_5)) with h(~M_3) = h(aenc(((vid_6,seq_4,rsu_bad,speed_2,kack_2),sign((vid_6,seq_4,rsu_bad,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2)), ~M_5 = senc((accepted,vid_6,seq_4,handle_4),kack_2,h(aenc(((vid_6,seq_4,rsu_bad,speed_2,kack_2),sign((vid_6,seq_4,rsu_bad,speed_2,kack_2),ssk_4)),pk(skPCS_3),r_2)),n_3) at {24} in copy a_1, a_2
+
+event VehicleAcceptAck(vid_6,seq_4,accepted,handle_4,kack_2) at {27} in copy a_1, a_2 (goal)
+
+The event VehicleAcceptAck(vid_6,seq_4,accepted,handle_4,kack_2) is executed at {27} in copy a_1, a_2.
+A trace has been found.
+RESULT not event(VehicleAcceptAck(v,s,st,hd,k)) is false.
+-- Query not event(OriginMismatch(f,r_1)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query not event(OriginMismatch(f,r_1))
+goal reachable: r_1 ≠ rsu_bad[] && attacker(r_1) -> event(OriginMismatch(rsu_bad[],r_1))
+
+Derivation:
+Abbreviations:
+vid_5 = vid_2[!1 = @sid]
+ssk_3 = ssk_2[!1 = @sid]
+
+1. The attacker has some term r_1.
+attacker(r_1).
+
+2. The message pk(skPCS[]) may be sent to the attacker at output {2}.
+attacker(pk(skPCS[])).
+
+3. The message (vid_5,ssk_3) may be sent to the attacker at output {33}.
+attacker((vid_5,ssk_3)).
+
+4. By 3, the attacker may know (vid_5,ssk_3).
+Using the function 2-proj-2-tuple the attacker may obtain ssk_3.
+attacker(ssk_3).
+
+5. The attacker has some term kack_rx_2.
+attacker(kack_rx_2).
+
+6. The attacker has some term speed_rx_2.
+attacker(speed_rx_2).
+
+7. We assume as hypothesis that
+attacker(r_2).
+
+8. The attacker has some term seq_3.
+attacker(seq_3).
+
+9. By 3, the attacker may know (vid_5,ssk_3).
+Using the function 1-proj-2-tuple the attacker may obtain vid_5.
+attacker(vid_5).
+
+10. By 9, the attacker may know vid_5.
+By 8, the attacker may know seq_3.
+By 7, the attacker may know r_2.
+By 6, the attacker may know speed_rx_2.
+By 5, the attacker may know kack_rx_2.
+Using the function 5-tuple the attacker may obtain (vid_5,seq_3,r_2,speed_rx_2,kack_rx_2).
+attacker((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2)).
+
+11. By 10, the attacker may know (vid_5,seq_3,r_2,speed_rx_2,kack_rx_2).
+By 4, the attacker may know ssk_3.
+Using the function sign the attacker may obtain sign((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),ssk_3).
+attacker(sign((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),ssk_3)).
+
+12. By 10, the attacker may know (vid_5,seq_3,r_2,speed_rx_2,kack_rx_2).
+By 11, the attacker may know sign((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),ssk_3).
+Using the function 2-tuple the attacker may obtain ((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),sign((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),ssk_3)).
+attacker(((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),sign((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),ssk_3))).
+
+13. By 12, the attacker may know ((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),sign((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),ssk_3)).
+By 2, the attacker may know pk(skPCS[]).
+By 1, the attacker may know r_1.
+Using the function aenc the attacker may obtain aenc(((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),sign((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),ssk_3)),pk(skPCS[]),r_1).
+attacker(aenc(((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),sign((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),ssk_3)),pk(skPCS[]),r_1)).
+
+14. The entry registry(vid_5,spk(ssk_3)) may be inserted in a table at insert {32}.
+table(registry(vid_5,spk(ssk_3))).
+
+15. The message aenc(((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),sign((vid_5,seq_3,r_2,speed_rx_2,kack_rx_2),ssk_3)),pk(skPCS[]),r_1) that the attacker may have by 13 may be received at input {67}.
+The entry registry(vid_5,spk(ssk_3)) that may be in a table by 14 may be read at get {71}.
+We have r_2 ≠ rsu_bad[].
+So event OriginMismatch(rsu_bad[],r_2) may be executed at {74}.
+event(OriginMismatch(rsu_bad[],r_2)).
+
+16. By 15, event(OriginMismatch(rsu_bad[],r_2)).
+The goal is reached, represented in the following fact:
+event(OriginMismatch(rsu_bad[],r_2)).
+
+
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+new skPCS: skey creating skPCS_3 at {1}
+
+out(c, ~M) with ~M = pk(skPCS_3) at {2}
+
+new vid_2: bitstring creating vid_6 at {29} in copy a_1
+
+new ssk_2: sskey creating ssk_4 at {30} in copy a_1
+
+event Compromised(vid_6) at {31} in copy a_1
+
+insert registry(vid_6,spk(ssk_4)) at {32} in copy a_1
+
+out(c, (~M_1,~M_2)) with ~M_1 = vid_6, ~M_2 = ssk_4 at {33} in copy a_1
+
+in(c, aenc(((~M_1,a_2,a_3,a_4,a_5),sign((~M_1,a_2,a_3,a_4,a_5),~M_2)),~M,a_6)) with aenc(((~M_1,a_2,a_3,a_4,a_5),sign((~M_1,a_2,a_3,a_4,a_5),~M_2)),~M,a_6) = aenc(((vid_6,a_2,a_3,a_4,a_5),sign((vid_6,a_2,a_3,a_4,a_5),ssk_4)),pk(skPCS_3),a_6) at {67} in copy a_7
+
+new junk_1: bitstring creating junk_2 at {68} in copy a_7
+
+get registry(vid_6,spk(ssk_4)) at {71} in copy a_7
+
+event OriginMismatch(rsu_bad,a_3) at {74} in copy a_7 (goal)
+
+The event OriginMismatch(rsu_bad,a_3) is executed at {74} in copy a_7.
+A trace has been found.
+RESULT not event(OriginMismatch(f,r_1)) is false.
+
+--------------------------------------------------------------
+Verification summary:
+
+Query secret speed is true.
+
+Query secret kack is true.
+
+Query event(PCSIngest(v,s,f,m,k)) ==> event(VehicleSend(v,s,f,m,k)) || event(Compromised(v)) is true.
+
+Query inj-event(VehicleAcceptAck(v,s,st,hd,k)) ==> inj-event(PCSAck(v,s,st,hd,k)) is true.
+
+Query event(PCSIngest(v,s,f,m,k)) ==> event(VehicleSend(v,s,f,m',k')) || event(Compromised(v)) is true.
+
+Query event(PCSIngest(v,s,rsu_bad[],m,k)) ==> event(VehicleSend(v,s,rsu_bad[],m',k')) || event(Compromised(v)) is true.
+
+Query not (event(VehicleSend(v,s,rsu_good[],m,k)) && event(PCSIngest(v,s,rsu_good[],m,k))) is false.
+
+Query not (event(VehicleSend(v,s,rsu_bad[],m,k)) && event(PCSIngest(v,s,rsu_bad[],m,k))) is false.
+
+Query not event(VehicleAcceptAck(v,s,st,hd,k)) is false.
+
+Query not event(OriginMismatch(f,r_1)) is false.
+
+--------------------------------------------------------------
+
+wall_time_s=0.05 exit=0

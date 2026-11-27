@@ -1,0 +1,488 @@
+Biprocess 0 (that is, the initial process):
+{1}new skPCS: skey;
+{2}out(c, pk(skPCS));
+(
+    {3}!
+    {4}let pkPCS: pkey = pk(skPCS) in
+    {5}new vid: bitstring;
+    {6}new ssk: sskey;
+    {7}insert registry(vid,spk(ssk),true);
+    {8}out(c, (vid,spk(ssk)));
+    {9}!
+    {10}let vid_1: bitstring = vid in
+    {11}let ssk_1: sskey = ssk in
+    {12}in(c, rsu: bitstring);
+    {13}if ((rsu = rsu_good) || (rsu = rsu_bad)) then
+    {14}new seq: bitstring;
+    {15}new speed: bitstring;
+    {16}new kack: key;
+    {17}new r: rand;
+    {18}let body: bitstring = (vid_1,seq,rsu,speed,kack) in
+    {19}let env: bitstring = aenc((body,sign(body,ssk_1)),pkPCS,r) in
+    {20}out(c, env);
+    {21}in(c, ack: bitstring);
+    {22}let (=h(env),ct: bitstring) = ack in
+    {23}let (status: bitstring,=vid_1,=seq,handle: bitstring) = sdec(ct,kack,h(env)) in
+    0
+) | (
+    {24}!
+    {25}new vid_2: bitstring;
+    {26}new ssk_2: sskey;
+    {27}insert registry(vid_2,spk(ssk_2),false);
+    {28}out(c, (vid_2,ssk_2))
+) | (
+    {29}!
+    {30}in(c, e: bitstring);
+    {31}out(ch_good, e)
+) | (
+    {32}!
+    {33}in(ch_good_ack, a: bitstring);
+    {34}out(c, a)
+) | (
+    {35}!
+    {36}let skPCS_1: skey = skPCS in
+    {37}let fwd: bitstring = rsu_good in
+    {38}let cin: channel = ch_good in
+    {39}let cout: channel = ch_good_ack in
+    {40}in(cin, env_1: bitstring);
+    {41}new junk: bitstring;
+    {42}let dummy: bitstring = (h(env_1),junk) in
+    {43}let ((vid_3: bitstring,seq_1: bitstring,rsu_1: bitstring,speed_1: bitstring,kack_1: key),sig: bitstring) = adec(env_1,skPCS_1) in
+    (
+        {55}get registry(=vid_3,vk: spkey,hon: bool) in
+        (
+            {44}if (verify(sig,vk,(vid_3,seq_1,rsu_1,speed_1,kack_1)) = true) then
+            (
+                {45}if (rsu_1 ≠ fwd) then
+                    {46}out(cout, dummy)
+                else
+                    {47}new handle_1: bitstring;
+                    {48}new n: nonce;
+                    {49}let real: bitstring = (h(env_1),senc((accepted,vid_3,seq_1,handle_1),kack_1,h(env_1),n)) in
+                    {50}if (hon = true) then
+                        {51}out(cout, choice[real,dummy])
+                    else
+                        {52}out(cout, real)
+            )
+            else
+                {53}out(cout, dummy)
+        )
+        else
+            {54}out(cout, dummy)
+    )
+    else
+        {56}out(cout, dummy)
+) | (
+    {57}!
+    {58}let skPCS_2: skey = skPCS in
+    {59}let fwd_1: bitstring = rsu_bad in
+    {60}let cin_1: channel = c in
+    {61}let cout_1: channel = c in
+    {62}in(cin_1, env_2: bitstring);
+    {63}new junk_1: bitstring;
+    {64}let dummy_1: bitstring = (h(env_2),junk_1) in
+    {65}let ((vid_4: bitstring,seq_2: bitstring,rsu_2: bitstring,speed_2: bitstring,kack_2: key),sig_1: bitstring) = adec(env_2,skPCS_2) in
+    (
+        {77}get registry(=vid_4,vk_1: spkey,hon_1: bool) in
+        (
+            {66}if (verify(sig_1,vk_1,(vid_4,seq_2,rsu_2,speed_2,kack_2)) = true) then
+            (
+                {67}if (rsu_2 ≠ fwd_1) then
+                    {68}out(cout_1, dummy_1)
+                else
+                    {69}new handle_2: bitstring;
+                    {70}new n_1: nonce;
+                    {71}let real_1: bitstring = (h(env_2),senc((accepted,vid_4,seq_2,handle_2),kack_2,h(env_2),n_1)) in
+                    {72}if (hon_1 = true) then
+                        {73}out(cout_1, choice[real_1,dummy_1])
+                    else
+                        {74}out(cout_1, real_1)
+            )
+            else
+                {75}out(cout_1, dummy_1)
+        )
+        else
+            {76}out(cout_1, dummy_1)
+    )
+    else
+        {78}out(cout_1, dummy_1)
+)
+
+-- Observational equivalence in biprocess 1 (that is, biprocess 0, with let moved downwards):
+{1}new skPCS: skey;
+{2}out(c, pk(skPCS));
+(
+    {3}!
+    {5}new vid: bitstring;
+    {6}new ssk: sskey;
+    {7}insert registry(vid,spk(ssk),true);
+    {8}out(c, (vid,spk(ssk)));
+    {9}!
+    {12}in(c, rsu: bitstring);
+    {13}if ((rsu = rsu_good) || (rsu = rsu_bad)) then
+    {14}new seq: bitstring;
+    {15}new speed: bitstring;
+    {16}new kack: key;
+    {17}new r: rand;
+    {10}let vid_1: bitstring = vid in
+    {18}let body: bitstring = (vid_1,seq,rsu,speed,kack) in
+    {11}let ssk_1: sskey = ssk in
+    {4}let pkPCS: pkey = pk(skPCS) in
+    {19}let env: bitstring = aenc((body,sign(body,ssk_1)),pkPCS,r) in
+    {20}out(c, env);
+    {21}in(c, ack: bitstring);
+    {22}let (=h(env),ct: bitstring) = ack in
+    {23}let (status: bitstring,=vid_1,=seq,handle: bitstring) = sdec(ct,kack,h(env)) in
+    0
+) | (
+    {24}!
+    {25}new vid_2: bitstring;
+    {26}new ssk_2: sskey;
+    {27}insert registry(vid_2,spk(ssk_2),false);
+    {28}out(c, (vid_2,ssk_2))
+) | (
+    {29}!
+    {30}in(c, e: bitstring);
+    {31}out(ch_good, e)
+) | (
+    {32}!
+    {33}in(ch_good_ack, a: bitstring);
+    {34}out(c, a)
+) | (
+    {35}!
+    {38}let cin: channel = ch_good in
+    {40}in(cin, env_1: bitstring);
+    {41}new junk: bitstring;
+    {42}let dummy: bitstring = (h(env_1),junk) in
+    {39}let cout: channel = ch_good_ack in
+    {36}let skPCS_1: skey = skPCS in
+    {43}let ((vid_3: bitstring,seq_1: bitstring,rsu_1: bitstring,speed_1: bitstring,kack_1: key),sig: bitstring) = adec(env_1,skPCS_1) in
+    (
+        {55}get registry(=vid_3,vk: spkey,hon: bool) in
+        (
+            {44}if (verify(sig,vk,(vid_3,seq_1,rsu_1,speed_1,kack_1)) = true) then
+            (
+                {37}let fwd: bitstring = rsu_good in
+                {45}if (rsu_1 ≠ fwd) then
+                    {46}out(cout, dummy)
+                else
+                    {47}new handle_1: bitstring;
+                    {48}new n: nonce;
+                    {49}let real: bitstring = (h(env_1),senc((accepted,vid_3,seq_1,handle_1),kack_1,h(env_1),n)) in
+                    {50}if (hon = true) then
+                        {51}out(cout, choice[real,dummy])
+                    else
+                        {52}out(cout, real)
+            )
+            else
+                {53}out(cout, dummy)
+        )
+        else
+            {54}out(cout, dummy)
+    )
+    else
+        {56}out(cout, dummy)
+) | (
+    {57}!
+    {60}let cin_1: channel = c in
+    {62}in(cin_1, env_2: bitstring);
+    {63}new junk_1: bitstring;
+    {64}let dummy_1: bitstring = (h(env_2),junk_1) in
+    {61}let cout_1: channel = c in
+    {58}let skPCS_2: skey = skPCS in
+    {65}let ((vid_4: bitstring,seq_2: bitstring,rsu_2: bitstring,speed_2: bitstring,kack_2: key),sig_1: bitstring) = adec(env_2,skPCS_2) in
+    (
+        {77}get registry(=vid_4,vk_1: spkey,hon_1: bool) in
+        (
+            {66}if (verify(sig_1,vk_1,(vid_4,seq_2,rsu_2,speed_2,kack_2)) = true) then
+            (
+                {59}let fwd_1: bitstring = rsu_bad in
+                {67}if (rsu_2 ≠ fwd_1) then
+                    {68}out(cout_1, dummy_1)
+                else
+                    {69}new handle_2: bitstring;
+                    {70}new n_1: nonce;
+                    {71}let real_1: bitstring = (h(env_2),senc((accepted,vid_4,seq_2,handle_2),kack_2,h(env_2),n_1)) in
+                    {72}if (hon_1 = true) then
+                        {73}out(cout_1, choice[real_1,dummy_1])
+                    else
+                        {74}out(cout_1, real_1)
+            )
+            else
+                {75}out(cout_1, dummy_1)
+        )
+        else
+            {76}out(cout_1, dummy_1)
+    )
+    else
+        {78}out(cout_1, dummy_1)
+)
+
+Translating the process into Horn clauses...
+Termination warning: v ≠ v_1 && attacker2(v_2,v) && attacker2(v_2,v_1) -> bad
+Selecting 0
+Termination warning: v ≠ v_1 && attacker2(v,v_2) && attacker2(v_1,v_2) -> bad
+Selecting 0
+Completing...
+Termination warning: v ≠ v_1 && attacker2(v_2,v) && attacker2(v_2,v_1) -> bad
+Selecting 0
+Termination warning: v ≠ v_1 && attacker2(v,v_2) && attacker2(v_1,v_2) -> bad
+Selecting 0
+200 rules inserted. Base: 191 rules (41 with conclusion selected). Queue: 51 rules.
+goal reachable: bad
+
+Derivation:
+Abbreviations:
+vid_5 = vid[!1 = @sid]
+seq_3 = seq[rsu = choice[rsu_bad[],rsu_bad[]],!2 = @sid_1,!1 = @sid]
+speed_3 = speed[rsu = choice[rsu_bad[],rsu_bad[]],!2 = @sid_1,!1 = @sid]
+kack_3 = kack[rsu = choice[rsu_bad[],rsu_bad[]],!2 = @sid_1,!1 = @sid]
+ssk_3 = ssk[!1 = @sid]
+r_1 = r[rsu = choice[rsu_bad[],rsu_bad[]],!2 = @sid_1,!1 = @sid]
+handle_3 = handle_2[hon_1 = choice[true,true],vk_1 = choice[spk(ssk_3),spk(ssk_3)],env_2 = choice[aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1),aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)],!1 = @sid_2]
+n_2 = n_1[hon_1 = choice[true,true],vk_1 = choice[spk(ssk_3),spk(ssk_3)],env_2 = choice[aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1),aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)],!1 = @sid_2]
+junk_2 = junk_1[env_2 = choice[aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1),aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)],!1 = @sid_2]
+
+1. The attacker initially knows rsu_bad[] (resp. rsu_bad[]).
+attacker2(rsu_bad[],rsu_bad[]).
+
+2. The message rsu_bad[] (resp. rsu_bad[]) that the attacker may have by 1 may be received at input {12}.
+So the message aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1) (resp. aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)) may be sent to the attacker at output {20}.
+attacker2(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1),aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)).
+
+3. The entry registry(vid_5,spk(ssk_3),true) (resp. registry(vid_5,spk(ssk_3),true)) may be inserted in a table at insert {7}.
+table2(registry(vid_5,spk(ssk_3),true),registry(vid_5,spk(ssk_3),true)).
+
+4. The message aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1) (resp. aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)) that the attacker may have by 2 may be received at input {62}.
+The entry registry(vid_5,spk(ssk_3),true) (resp. registry(vid_5,spk(ssk_3),true)) that may be in a table by 3 may be read at get {77}.
+So the message (h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),n_2)) (resp. (h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),junk_2)) may be sent to the attacker at output {73}.
+attacker2((h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),n_2)),(h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),junk_2)).
+
+5. By 4, the attacker may know (h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),n_2)) (resp. (h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),junk_2)).
+Using the function 2-proj-2-tuple the attacker may obtain senc((accepted,vid_5,seq_3,handle_3),kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),n_2) (resp. junk_2).
+attacker2(senc((accepted,vid_5,seq_3,handle_3),kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),n_2),junk_2).
+
+6. By 2, the attacker may know aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1) (resp. aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)).
+Using the function h the attacker may obtain h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)) (resp. h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1))).
+attacker2(h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1))).
+
+7. By 6, the attacker may know h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)) (resp. h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1))).
+By 5, the attacker may know senc((accepted,vid_5,seq_3,handle_3),kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),n_2) (resp. junk_2).
+Using the function 2-tuple the attacker may obtain (h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),n_2)) (resp. (h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),junk_2)).
+attacker2((h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),n_2)),(h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),junk_2)).
+
+8. The message rsu_bad[] (resp. rsu_bad[]) that the attacker may have by 1 may be received at input {12}.
+The message (h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),senc((accepted,vid_5,seq_3,handle_3),kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),n_2)) (resp. (h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),junk_2)) that the attacker may have by 7 may be received at input {21}.
+We have (forall @gen,@gen_1, junk_2 ≠ senc(@gen_1,kack_3,h(aenc(((vid_5,seq_3,rsu_bad[],speed_3,kack_3),sign((vid_5,seq_3,rsu_bad[],speed_3,kack_3),ssk_3)),pk(skPCS[]),r_1)),@gen)).
+So the attacker can make a distinguishing test at {23}.
+bad.
+
+
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+new skPCS: skey creating skPCS_3 at {1}
+
+out(c, ~M) with ~M = pk(skPCS_3) at {2}
+
+new vid: bitstring creating vid_6 at {5} in copy a_1
+
+new ssk: sskey creating ssk_4 at {6} in copy a_1
+
+insert registry(vid_6,spk(ssk_4),true) at {7} in copy a_1
+
+out(c, (~M_1,~M_2)) with ~M_1 = vid_6, ~M_2 = spk(ssk_4) at {8} in copy a_1
+
+in(c, rsu_bad) at {12} in copy a_1, a_2
+
+new seq: bitstring creating seq_4 at {14} in copy a_1, a_2
+
+new speed: bitstring creating speed_4 at {15} in copy a_1, a_2
+
+new kack: key creating kack_4 at {16} in copy a_1, a_2
+
+new r: rand creating r_2 at {17} in copy a_1, a_2
+
+out(c, ~M_3) with ~M_3 = aenc(((vid_6,seq_4,rsu_bad,speed_4,kack_4),sign((vid_6,seq_4,rsu_bad,speed_4,kack_4),ssk_4)),pk(skPCS_3),r_2) at {20} in copy a_1, a_2
+
+in(c, ~M_3) with ~M_3 = aenc(((vid_6,seq_4,rsu_bad,speed_4,kack_4),sign((vid_6,seq_4,rsu_bad,speed_4,kack_4),ssk_4)),pk(skPCS_3),r_2) at {62} in copy a_3
+
+new junk_1: bitstring creating junk_3 at {63} in copy a_3
+
+get registry(vid_6,spk(ssk_4),true) at {77} in copy a_3
+
+new handle_2: bitstring creating handle_4 at {69} in copy a_3
+
+new n_1: nonce creating n_3 at {70} in copy a_3
+
+out(c, (~M_4,~M_5)) with ~M_4 = h(aenc(((vid_6,seq_4,rsu_bad,speed_4,kack_4),sign((vid_6,seq_4,rsu_bad,speed_4,kack_4),ssk_4)),pk(skPCS_3),r_2)), ~M_5 = choice[senc((accepted,vid_6,seq_4,handle_4),kack_4,h(aenc(((vid_6,seq_4,rsu_bad,speed_4,kack_4),sign((vid_6,seq_4,rsu_bad,speed_4,kack_4),ssk_4)),pk(skPCS_3),r_2)),n_3),junk_3] at {73} in copy a_3
+
+in(c, (h(~M_3),~M_5)) with h(~M_3) = h(aenc(((vid_6,seq_4,rsu_bad,speed_4,kack_4),sign((vid_6,seq_4,rsu_bad,speed_4,kack_4),ssk_4)),pk(skPCS_3),r_2)), ~M_5 = choice[senc((accepted,vid_6,seq_4,handle_4),kack_4,h(aenc(((vid_6,seq_4,rsu_bad,speed_4,kack_4),sign((vid_6,seq_4,rsu_bad,speed_4,kack_4),ssk_4)),pk(skPCS_3),r_2)),n_3),junk_3] at {21} in copy a_1, a_2
+
+A process performs a test that may succeed on one side and not on the other at {23} in copy a_1, a_2.
+A trace has been found.
+RESULT Observational equivalence cannot be proved.
+Looking for simplified processes ...
+-- Observational equivalence in biprocess 2 (that is, biprocess 1, simplified):
+{1}new skPCS_3: skey;
+{2}let cin_2: channel = ch_good in
+{3}let cin_3: channel = c in
+{4}out(c, pk(skPCS_3));
+{5}!
+{6}new vid_5: bitstring;
+{7}new ssk_3: sskey;
+{8}new vid_6: bitstring;
+{9}new ssk_4: sskey;
+(
+    {10}insert registry(vid_5,spk(ssk_3),true);
+    {11}out(c, (vid_5,spk(ssk_3)));
+    {12}!
+    {13}in(c, rsu_3: bitstring);
+    {14}new seq_3: bitstring;
+    {15}new speed_3: bitstring;
+    {16}new kack_3: key;
+    {17}new r_1: rand;
+    {18}let v: bool = ((rsu_3 = rsu_good) || (rsu_3 = rsu_bad)) in
+    {19}let vid_7: bitstring = (if v then vid_5 else caught-fail) in
+    {20}let body_1: bitstring = (if v then (vid_7,seq_3,rsu_3,speed_3,kack_3) else caught-fail) in
+    {21}let ssk_5: sskey = (if v then ssk_3 else caught-fail) in
+    {22}let pkPCS_1: pkey = (if v then pk(skPCS_3) else caught-fail) in
+    {23}let env_3: bitstring = (if v then aenc((body_1,sign(body_1,ssk_5)),pkPCS_1,r_1) else caught-fail) in
+    {24}if v then
+    {25}out(c, env_3);
+    {26}in(c, ack_1: bitstring)
+) | (
+    {27}insert registry(vid_6,spk(ssk_4),false);
+    {28}out(c, (vid_6,ssk_4))
+) | (
+    {29}in(c, e_1: bitstring);
+    {30}out(ch_good, e_1)
+) | (
+    {31}in(ch_good_ack, a_1: bitstring);
+    {32}out(c, a_1)
+) | (
+    {33}in(cin_2, env_4: bitstring);
+    {34}new junk_2: bitstring;
+    {35}let dummy_2: bitstring = (h(env_4),junk_2) in
+    {36}let cout_2: channel = ch_good_ack in
+    {37}let skPCS_4: skey = skPCS_3 in
+    {38}let v_1: bitstring = catch-fail(adec(env_4,skPCS_4)) in
+    {39}if (not-caught-fail(v_1) && (success?(1-proj-2-tuple(v_1)) && success?(1-proj-5-tuple(1-proj-2-tuple(v_1))))) then
+    (
+        {51}get v_2: table suchthat (success?(1-proj-registry(v_2)) && (1-proj-5-tuple(1-proj-2-tuple(v_1)) =nf 1-proj-registry(v_2))) in
+        (
+            {40}new handle_3: bitstring;
+            {41}new n_2: nonce;
+            {42}let v_3: bool = catch-fail((verify(2-proj-2-tuple(v_1),2-proj-registry(v_2),(1-proj-5-tuple(1-proj-2-tuple(v_1)),2-proj-5-tuple(1-proj-2-tuple(v_1)),3-proj-5-tuple(1-proj-2-tuple(v_1)),4-proj-5-tuple(1-proj-2-tuple(v_1)),5-proj-5-tuple(1-proj-2-tuple(v_1)))) = true)) in
+            {43}let v_4: bool = not-caught-fail(v_3) in
+            {44}let v_5: bool = (if v_4 then v_3 else caught-fail) in
+            {45}let fwd_2: bitstring = (if v_4 then (if v_5 then rsu_good else caught-fail) else caught-fail) in
+            {46}let v_6: bool = (if v_4 then (if v_5 then (3-proj-5-tuple(1-proj-2-tuple(v_1)) ≠ fwd_2) else caught-fail) else caught-fail) in
+            {47}let real_2: bitstring = (if v_4 then (if v_5 then (if v_6 then caught-fail else catch-fail((h(env_4),senc((accepted,1-proj-5-tuple(1-proj-2-tuple(v_1)),2-proj-5-tuple(1-proj-2-tuple(v_1)),handle_3),5-proj-5-tuple(1-proj-2-tuple(v_1)),h(env_4),n_2)))) else caught-fail) else caught-fail) in
+            {48}if v_4 then
+            {49}out(cout_2, (if v_6 then dummy_2 else (if (3-proj-registry(v_2) = true) then choice[real_2,dummy_2] else real_2)))
+        )
+        else
+            {50}out(cout_2, dummy_2)
+    )
+    else
+        {52}out(cout_2, dummy_2)
+) | (
+    {53}in(cin_3, env_5: bitstring);
+    {54}new junk_3: bitstring;
+    {55}let dummy_3: bitstring = (h(env_5),junk_3) in
+    {56}let cout_3: channel = c in
+    {57}let skPCS_5: skey = skPCS_3 in
+    {58}let v_7: bitstring = catch-fail(adec(env_5,skPCS_5)) in
+    {59}if (not-caught-fail(v_7) && (success?(1-proj-2-tuple(v_7)) && success?(1-proj-5-tuple(1-proj-2-tuple(v_7))))) then
+    (
+        {71}get v_8: table suchthat (success?(1-proj-registry(v_8)) && (1-proj-5-tuple(1-proj-2-tuple(v_7)) =nf 1-proj-registry(v_8))) in
+        (
+            {60}new handle_4: bitstring;
+            {61}new n_3: nonce;
+            {62}let v_9: bool = catch-fail((verify(2-proj-2-tuple(v_7),2-proj-registry(v_8),(1-proj-5-tuple(1-proj-2-tuple(v_7)),2-proj-5-tuple(1-proj-2-tuple(v_7)),3-proj-5-tuple(1-proj-2-tuple(v_7)),4-proj-5-tuple(1-proj-2-tuple(v_7)),5-proj-5-tuple(1-proj-2-tuple(v_7)))) = true)) in
+            {63}let v_10: bool = not-caught-fail(v_9) in
+            {64}let v_11: bool = (if v_10 then v_9 else caught-fail) in
+            {65}let fwd_3: bitstring = (if v_10 then (if v_11 then rsu_bad else caught-fail) else caught-fail) in
+            {66}let v_12: bool = (if v_10 then (if v_11 then (3-proj-5-tuple(1-proj-2-tuple(v_7)) ≠ fwd_3) else caught-fail) else caught-fail) in
+            {67}let real_3: bitstring = (if v_10 then (if v_11 then (if v_12 then caught-fail else catch-fail((h(env_5),senc((accepted,1-proj-5-tuple(1-proj-2-tuple(v_7)),2-proj-5-tuple(1-proj-2-tuple(v_7)),handle_4),5-proj-5-tuple(1-proj-2-tuple(v_7)),h(env_5),n_3)))) else caught-fail) else caught-fail) in
+            {68}if v_10 then
+            {69}out(cout_3, (if v_12 then dummy_3 else (if (3-proj-registry(v_8) = true) then choice[real_3,dummy_3] else real_3)))
+        )
+        else
+            {70}out(cout_3, dummy_3)
+    )
+    else
+        {72}out(cout_3, dummy_3)
+)
+
+Translating the process into Horn clauses...
+Termination warning: v_13 ≠ v_14 && attacker2(v_15,v_13) && attacker2(v_15,v_14) -> bad
+Selecting 0
+Termination warning: v_13 ≠ v_14 && attacker2(v_13,v_15) && attacker2(v_14,v_15) -> bad
+Selecting 0
+Completing...
+Termination warning: v_13 ≠ v_14 && attacker2(v_15,v_13) && attacker2(v_15,v_14) -> bad
+Selecting 0
+Termination warning: v_13 ≠ v_14 && attacker2(v_13,v_15) && attacker2(v_14,v_15) -> bad
+Selecting 0
+200 rules inserted. Base: 199 rules (41 with conclusion selected). Queue: 52 rules.
+goal reachable: bad
+
+Derivation:
+Abbreviations:
+vid_8 = vid_5[!1 = @sid]
+seq_4 = seq_3[rsu_3 = choice[rsu_bad[],rsu_bad[]],!2 = @sid_1,!1 = @sid]
+speed_4 = speed_3[rsu_3 = choice[rsu_bad[],rsu_bad[]],!2 = @sid_1,!1 = @sid]
+kack_4 = kack_3[rsu_3 = choice[rsu_bad[],rsu_bad[]],!2 = @sid_1,!1 = @sid]
+ssk_6 = ssk_3[!1 = @sid]
+r_2 = r_1[rsu_3 = choice[rsu_bad[],rsu_bad[]],!2 = @sid_1,!1 = @sid]
+junk_4 = junk_3[env_5 = choice[aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2),aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)],!1 = @sid_2]
+handle_5 = handle_4[v_8 = choice[registry(vid_8,spk(ssk_6),true),registry(vid_8,spk(ssk_6),true)],env_5 = choice[aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2),aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)],!1 = @sid_2]
+n_4 = n_3[v_8 = choice[registry(vid_8,spk(ssk_6),true),registry(vid_8,spk(ssk_6),true)],env_5 = choice[aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2),aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)],!1 = @sid_2]
+
+1. The attacker initially knows rsu_bad[] (resp. rsu_bad[]).
+attacker2(rsu_bad[],rsu_bad[]).
+
+2. The message rsu_bad[] (resp. rsu_bad[]) that the attacker may have by 1 may be received at input {13}.
+So the message aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2) (resp. aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)) may be sent to the attacker at output {25}.
+attacker2(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2),aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)).
+
+3. The entry registry(vid_8,spk(ssk_6),true) (resp. registry(vid_8,spk(ssk_6),true)) may be inserted in a table at insert {10}.
+table2(registry(vid_8,spk(ssk_6),true),registry(vid_8,spk(ssk_6),true)).
+
+4. The message aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2) (resp. aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)) that the attacker may have by 2 may be received at input {53}.
+The entry registry(vid_8,spk(ssk_6),true) (resp. registry(vid_8,spk(ssk_6),true)) that may be in a table by 3 may be read at get {71}.
+So the message (h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),senc((accepted,vid_8,seq_4,handle_5),kack_4,h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),n_4)) (resp. (h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),junk_4)) may be sent to the attacker at output {69}.
+attacker2((h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),senc((accepted,vid_8,seq_4,handle_5),kack_4,h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),n_4)),(h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),junk_4)).
+
+5. By 4, the attacker may know (h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),senc((accepted,vid_8,seq_4,handle_5),kack_4,h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),n_4)) (resp. (h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),junk_4)).
+Using the function 2-proj-2-tuple the attacker may obtain senc((accepted,vid_8,seq_4,handle_5),kack_4,h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),n_4) (resp. junk_4).
+attacker2(senc((accepted,vid_8,seq_4,handle_5),kack_4,h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),n_4),junk_4).
+
+6. The message aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2) (resp. aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)) that the attacker may have by 2 may be received at input {53}.
+So the message (h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),junk_4) (resp. (h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),junk_4)) may be sent to the attacker at output {70}.
+attacker2((h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),junk_4),(h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),junk_4)).
+
+7. By 6, the attacker may know (h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),junk_4) (resp. (h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),junk_4)).
+Using the function 2-proj-2-tuple the attacker may obtain junk_4 (resp. junk_4).
+attacker2(junk_4,junk_4).
+
+8. By 7, the attacker may know junk_4 (resp. junk_4).
+By 5, the attacker may know senc((accepted,vid_8,seq_4,handle_5),kack_4,h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),n_4) (resp. junk_4).
+We have junk_4 ≠ senc((accepted,vid_8,seq_4,handle_5),kack_4,h(aenc(((vid_8,seq_4,rsu_bad[],speed_4,kack_4),sign((vid_8,seq_4,rsu_bad[],speed_4,kack_4),ssk_6)),pk(skPCS_3[]),r_2)),n_4).
+The attacker tests equality between the two terms he knows, which may allow it to distinguish cases.
+bad.
+
+
+Could not find a trace corresponding to this derivation.
+RESULT Observational equivalence cannot be proved.
+
+--------------------------------------------------------------
+Verification summary:
+
+Observational equivalence cannot be proved.
+
+--------------------------------------------------------------
+
+wall_time_s=0.19 exit=0

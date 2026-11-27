@@ -212,9 +212,11 @@ class Simulation:
         folder: Path | None = None,
         keys: MasterKeys | None = None,
         replicas: Sequence[tuple[Config, StorageAPI]] = (),
+        trace_folder: Path | None = None,
     ) -> None:
         """``replicas``: further PCS instances (configuration, storage), fed the same
-        flushes and ticked with the first (SPEC-QUESTION 94)."""
+        flushes and ticked with the first (SPEC-QUESTION 94). ``trace_folder``: where the RSU
+        traces go (default ``folder``), so SQLite can sit on tmpfs and traces on disk."""
         self.cfg, self.settings = cfg, settings
         self.clock = SimClock(settings.start_ms)
         self.layout: Layout = grid(
@@ -255,6 +257,7 @@ class Simulation:
         )
         seeded = cfg.test_mode and cfg.rng_seed is not None
         self.disagreements: list[str] = []  # replicas' ack statuses that differed
+        traces_at = trace_folder if trace_folder is not None else folder
 
         self.nodes: dict[int, RsuNode] = {}
         self.rsu_states: dict[int, RsuState] = {}
@@ -268,7 +271,7 @@ class Simulation:
             entry = self.registry.rsu(site.rsu_id)
             assert entry is not None
             trace = RsuTrace(
-                None if folder is None else folder / f"rsu{site.rsu_id}.jsonl",
+                None if traces_at is None else traces_at / f"rsu{site.rsu_id}.jsonl",
                 clock=lambda: settings.start_ms / 1000 + self.clock.seconds(),
             )
             rstate = RsuState(path(f"rsu{site.rsu_id}.sqlite"))

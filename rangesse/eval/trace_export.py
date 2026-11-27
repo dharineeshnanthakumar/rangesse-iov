@@ -417,14 +417,27 @@ class P2Recorder(Recorder):
 
     An index can be built and merged away within one simulation step, so each index's rids
     are captured right after the commit that creates it (SPEC-QUESTION 69). The capture wraps
-    this run's PCSState object only; the scheme's code is unchanged."""
+    this run's PCSState object only; the scheme's code is unchanged.
 
-    def __init__(self, sim: Any, replica: int = 0) -> None:
+    Incremental sync (the default): rather than reading the whole directory after every
+    simulation step, which made long runs quadratic, the recorder puts TEMP triggers on the
+    state's connection (the only one that writes it) that note the handle of every directory
+    row inserted, updated or deleted, and each sync reads only those rows. Rows are handled in
+    handle order, as a full scan returns them, so the ground truth is the same as with
+    ``incremental=False`` (the full scan, kept as the reference; tested)."""
+
+    def __init__(self, sim: Any, replica: int = 0, incremental: bool = True) -> None:
         r = sim.replicas[replica]
         super().__init__(r.pcs, r.state, clock=lambda: sim.clock.seconds() + _T0(sim))
         self._sim = sim
         self.indexes: dict[str, dict[str, Any]] = {}
+        self._open_indexes: set[str] = set()  # captured and not yet gone
+        self._incremental = incremental
+        self._started = False
         state = r.state
+        if incremental:
+            with state.reader() as db:
+                db.executescript(_CHANGE_TRIGGERS)
         for name in ("commit_batch", "commit_merge"):
             original = getattr(state, name)
 
@@ -456,6 +469,66 @@ class P2Recorder(Recorder):
                 "first_seen": now,
                 "gone": None,
             }
+            self._open_indexes.add(key)
+
+    def _sync(self) -> None:
+        if not self._incremental or not self._started:
+            self._started = True
+            super()._sync()  # the full scan; also the incremental recorder's first look
+            if self._incremental:
+                with self._state.reader() as db:
+                    db.execute("DELETE FROM temp.recorder_changes")
+            return
+        now = self._clock()
+        with self._state.reader() as db:
+            handles = sorted(
+                {bytes(r[0]) for r in db.execute("SELECT handle FROM temp.recorder_changes")}
+            )
+            db.execute("DELETE FROM temp.recorder_changes")
+            rows = {
+                h: db.execute(
+                    "SELECT rid, a, ts, state FROM directory WHERE handle = ?", (h,)
+                ).fetchone()
+                for h in handles
+            }
+        for handle in handles:  # the full scan's loop, over the changed rows only
+            row = rows[handle]
+            if row is None:
+                continue
+            rid, a, ts, state = bytes(row[0]), row[1], row[2], RecordState(row[3])
+            previous = self._current.get(handle)
+            if previous != rid:
+                interval: dict[str, Any] = {
+                    "rid": rid.hex(),
+                    "speed": a,
+                    "ts": ts,
+                    "valid_from": now,
+                    "valid_to": None,
+                    "cause": "insert" if previous is None else "rekey",
+                    "replaces": None if previous is None else previous.hex(),
+                    "replaced_by": None,
+                    "deleted_at": None,
+                    "end": None,
+                }
+                if previous is not None:
+                    old = self._open.pop(previous)
+                    old.update(valid_to=now, replaced_by=rid.hex(), end="rekeyed")
+                self._open[rid] = interval
+                self.intervals.append(interval)
+            if state is RecordState.DELETE_PENDING and self._open[rid]["deleted_at"] is None:
+                self._open[rid]["deleted_at"] = now
+        for handle in handles:  # rows gone from the directory
+            if rows[handle] is None and handle in self._current:
+                gone = self._open.pop(self._current[handle])
+                gone.update(valid_to=now, end="removed")
+                if gone["deleted_at"] is None:
+                    gone["deleted_at"] = now
+        for handle in handles:
+            row = rows[handle]
+            if row is None:
+                self._current.pop(handle, None)
+            else:
+                self._current[handle] = bytes(row[0])
 
     def sync(self) -> None:
         before = len(self.intervals)
@@ -475,9 +548,22 @@ class P2Recorder(Recorder):
         now = self._clock()
         self._capture_indexes()
         live = {e.meta.index_id.hex() for e in self._state.manifest()}
-        for key, entry in self.indexes.items():
-            if key not in live and entry["gone"] is None:
-                entry["gone"] = now
+        for key in sorted(self._open_indexes - live):
+            self.indexes[key]["gone"] = now
+            self._open_indexes.discard(key)
+
+
+# The incremental recorder's change log: TEMP objects on the PCS state's own connection, so
+# they see every write to the directory and are gone when the connection closes
+_CHANGE_TRIGGERS = """
+CREATE TEMP TABLE IF NOT EXISTS recorder_changes (handle BLOB NOT NULL);
+CREATE TEMP TRIGGER IF NOT EXISTS recorder_insert AFTER INSERT ON main.directory
+BEGIN INSERT INTO recorder_changes VALUES (NEW.handle); END;
+CREATE TEMP TRIGGER IF NOT EXISTS recorder_update AFTER UPDATE OF rid, a, ts, state
+ON main.directory BEGIN INSERT INTO recorder_changes VALUES (NEW.handle); END;
+CREATE TEMP TRIGGER IF NOT EXISTS recorder_delete AFTER DELETE ON main.directory
+BEGIN INSERT INTO recorder_changes VALUES (OLD.handle); END;
+"""
 
 
 def _T0(sim: Any) -> float:
@@ -555,20 +641,24 @@ def run_phase2(
             queries = len(workload.queries)
         streams = [Stream("", workload, None, past_windows)]
     out.mkdir(parents=True, exist_ok=True)
-    work = scratch_dir()
+    work = scratch_dir()  # SQLite, on tmpfs
+    raw = Path(tempfile.mkdtemp(prefix=".raw-", dir=out))  # raw traces, on disk
     try:
         with crypto.leakage_only() if mode == "leakage_only" else nullcontext():
             return _run_phase2(
-                out, work, cfg, settings, seconds, queries, seed, streams, variants, slots, mode
-            )
+                out, work, raw, cfg, settings, seconds, queries, seed, streams, variants, slots,
+                mode,
+            )  # fmt: skip
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(raw, ignore_errors=True)
 
 
 def scratch_dir() -> Path:
-    """A fresh folder for a simulation's SQLite files and raw traces: on tmpfs (/dev/shm)
-    where there is one, so that the RSU and PCS stores' per-commit fsyncs cost nothing. The
-    files are scratch, removed after the export; nothing in them is kept."""
+    """A fresh folder for a simulation's SQLite files: on tmpfs (/dev/shm) where there is
+    one, so that the RSU and PCS stores' per-commit fsyncs cost nothing. The raw traces, which
+    grow with the queries, go to a scratch folder on disk under the output instead. Both are
+    removed after the export; nothing in them is kept."""
     shm = Path("/dev/shm")  # noqa: S108 - mkdtemp below makes a private (0700), unique folder
     base = shm if shm.is_dir() and os.access(shm, os.W_OK) else None
     return Path(tempfile.mkdtemp(prefix="rangesse-sim-", dir=base))
@@ -604,6 +694,7 @@ SLOT_S = 0.001
 def _run_phase2(
     out: Path,
     work: Path,
+    raw: Path,
     cfg: Config,
     settings: Any,
     seconds: float,
@@ -630,7 +721,7 @@ def _run_phase2(
     def clock() -> float:
         return float(holder["sim"].clock.seconds() + _T0(holder["sim"]))
 
-    trace_paths = [work / f"cs_trace{i}.jsonl" for i in range(len(configs))]
+    trace_paths = [raw / f"cs_trace{i}.jsonl" for i in range(len(configs))]
     writers = [TraceWriter(p, clock=clock) for p in trace_paths]
     stores = [TracedStorage(MemoryStorage(), w) for w in writers]
     keys = MasterKeys.generate()
@@ -639,11 +730,12 @@ def _run_phase2(
         settings,
         stores[0],
         work,
+        trace_folder=raw,
         keys=keys,
         replicas=list(zip(configs[1:], stores[1:], strict=True)),
     )
     holder["sim"] = sim
-    recs = [P2Recorder(sim, i) for i in range(len(configs))]
+    recs = [P2Recorder(sim, i, RECORDER_INCREMENTAL) for i in range(len(configs))]
     engines: dict[tuple[int, str, str], Any] = {}
     for i, (vcfg, replica) in enumerate(zip(configs, sim.replicas, strict=True)):
         engines[(i, vcfg.fetch_policy, vcfg.route)] = (
@@ -746,18 +838,46 @@ def _run_phase2(
             "type": "RECORD" if body.type == envelope.EnvType.RECORD else "DELETE",
             "rsu_id": rsu_id,
         }
-    rsu_traces = {}
-    for site in sim.layout.rsus:
-        src = work / f"rsu{site.rsu_id}.jsonl"
-        rsu_traces[site.rsu_id] = read_rsu_trace(src) if src.exists() else []
+
+    def base_of(i: int, s: Stream) -> Path:
+        if variants is None:
+            return out if single else out / s.name
+        return out / labels[i] / s.name if s.name else out / labels[i]
+
     paths: dict[str, Path] = {}
+    if STREAMING_EXPORT:
+        # One pass over each raw trace, writing each record to the streams that see it: its
+        # own stream's when it lies in a query segment, every stream's otherwise (the same
+        # rule as leaving out the other streams' segments). Views are then built one stream
+        # at a time from those files, so no trace is ever held whole in memory.
+        owners = sorted(
+            (q["start"], q["end"], (i, name)) for (i, name), qs in asked.items() for q in qs
+        )
+        routing = OwnedSpans(owners)
+        for i in range(len(configs)):
+            _split_trace(
+                trace_paths[i],
+                {(i, s.name): base_of(i, s) / "adversary" / "cloud" / "cs_trace.jsonl"
+                 for s in streams},
+                routing,
+            )  # fmt: skip
+        for site in sim.layout.rsus:
+            src = raw / f"rsu{site.rsu_id}.jsonl"
+            _split_trace(
+                src if src.exists() else None,
+                {(i, s.name): base_of(i, s) / "adversary" / f"rsu_{site.rsu_id}" / "rsu_trace.jsonl"
+                 for i in range(len(configs)) for s in streams},
+                routing,
+            )  # fmt: skip
+    rsu_traces: dict[int, list[dict[str, Any]]] | None = None
+    if not STREAMING_EXPORT:
+        rsu_traces = {}
+        for site in sim.layout.rsus:
+            src = raw / f"rsu{site.rsu_id}.jsonl"
+            rsu_traces[site.rsu_id] = read_rsu_trace(src) if src.exists() else []
     for i, vcfg in enumerate(configs):
-        cloud_trace = read_trace(trace_paths[i])
+        cloud_trace = None if STREAMING_EXPORT else read_trace(trace_paths[i])
         for s in streams:
-            if variants is None:
-                base = out if single else out / s.name
-            else:
-                base = out / labels[i] / s.name if s.name else out / labels[i]
             others = [
                 (q["start"], q["end"])
                 for (oi, oname), qs in asked.items()
@@ -765,7 +885,7 @@ def _run_phase2(
                 for q in qs
             ]
             found = _export_stream(
-                base,
+                base_of(i, s),
                 s,
                 vcfg,
                 settings,
@@ -787,6 +907,54 @@ def _run_phase2(
         del cloud_trace
     sim.close()
     return paths
+
+
+# The export streams its traces (one stream in memory at a time); False runs the in-memory
+# export kept as the reference for the test. The recorder syncs incrementally; False runs the
+# full directory scan, the reference.
+STREAMING_EXPORT = True
+RECORDER_INCREMENTAL = True
+
+
+class OwnedSpans:
+    """Disjoint time spans, each with an owner, sorted by start: who owns an instant."""
+
+    def __init__(self, spans: Sequence[tuple[float, float, Any]]) -> None:
+        self.spans = list(spans)
+        self.starts = [s for s, _, _ in self.spans]
+
+    def owner(self, t: float) -> Any:
+        """The owner of the last span starting at or before t, if t is inside it; else None."""
+        i = bisect.bisect_right(self.starts, t) - 1
+        return self.spans[i][2] if i >= 0 and t <= self.spans[i][1] else None
+
+
+def _split_trace(src: Path | None, dests: dict[Any, Path], routing: OwnedSpans) -> None:
+    """Copy a raw trace, line by line, to each destination that sees each record: the owner's
+    when a query segment holds it, every destination when none does, none when another
+    owner's does. Lines are re-encoded as the in-memory export wrote them."""
+    handles = {}
+    try:
+        for key, path in dests.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handles[key] = open(path, "w", encoding="utf-8")  # noqa: SIM115 - closed below
+        if src is None:
+            return
+        with open(src, encoding="utf-8") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                text = json.dumps(record, separators=(",", ":")) + "\n"
+                owner = routing.owner(record["time"])
+                if owner is None:
+                    for h in handles.values():
+                        h.write(text)
+                elif owner in handles:
+                    handles[owner].write(text)
+    finally:
+        for h in handles.values():
+            h.close()
 
 
 class Spans:
@@ -814,14 +982,16 @@ def _export_stream(
     rec: P2Recorder,
     sim: Any,
     digests: dict[str, dict[str, Any]],
-    cloud_trace: list[dict[str, Any]],
-    rsu_traces: dict[int, list[dict[str, Any]]],
+    cloud_trace: list[dict[str, Any]] | None,
+    rsu_traces: dict[int, list[dict[str, Any]]] | None,
     asked: list[dict[str, Any]],
     others: Sequence[tuple[float, float]],
     variant: str | None = None,
     mode: str = "real",
 ) -> dict[str, Path]:
-    """One stream's adversary views and ground truth, without the other streams' queries."""
+    """One stream's adversary views and ground truth, without the other streams' queries.
+    With ``cloud_trace`` and ``rsu_traces`` None, the stream's raw traces are already split
+    into its folders (the streaming export) and are read from there."""
     prefix = f"{stream.name}/" if stream.name else ""
     stream_cfg = stream.config(cfg)
     policy = stream_cfg.fetch_policy
@@ -829,10 +999,13 @@ def _export_stream(
     cloud_dir.mkdir(parents=True, exist_ok=True)
     (base / "ground_truth").mkdir(parents=True, exist_ok=True)
     skip = Spans(others)
-    trace = [r for r in cloud_trace if not skip.inside(r["time"])]
-    (cloud_dir / "cs_trace.jsonl").write_text(
-        "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in trace)
-    )
+    if cloud_trace is None:
+        trace = read_trace(cloud_dir / "cs_trace.jsonl")
+    else:
+        trace = [r for r in cloud_trace if not skip.inside(r["time"])]
+        (cloud_dir / "cs_trace.jsonl").write_text(
+            "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in trace)
+        )
     public = {k: v for k, v in dataclasses.asdict(stream_cfg).items() if k in PUBLIC_PARAMETERS}
     segments = [(q["start"], q["end"]) for q in asked]
     cloud_view, mapping = adversary_view(trace, segments, public)
@@ -845,10 +1018,13 @@ def _export_stream(
     for site in sim.layout.rsus:
         rsu_dir = base / "adversary" / f"rsu_{site.rsu_id}"
         rsu_dir.mkdir(parents=True, exist_ok=True)
-        rtrace = [r for r in rsu_traces[site.rsu_id] if not skip.inside(r["time"])]
-        (rsu_dir / "rsu_trace.jsonl").write_text(
-            "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rtrace)
-        )
+        if rsu_traces is None:
+            rtrace = read_rsu_trace(rsu_dir / "rsu_trace.jsonl")
+        else:
+            rtrace = [r for r in rsu_traces[site.rsu_id] if not skip.inside(r["time"])]
+            (rsu_dir / "rsu_trace.jsonl").write_text(
+                "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rtrace)
+            )
         view = rsu_adversary_view(site.rsu_id, rtrace, stream_cfg)
         (rsu_dir / "adversary_view.json").write_text(json.dumps(view, indent=1) + "\n")
         paths[f"{prefix}rsu_{site.rsu_id}"] = rsu_dir

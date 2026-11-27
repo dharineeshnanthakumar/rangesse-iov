@@ -272,3 +272,72 @@ def test_fetch_shuffles_depend_on_the_instant_only() -> None:
     assert order(a) == first == order(b) and order(c) != first
     now["t"] = 10.5
     assert order(a) != first
+
+
+# --- The streaming export and the incremental recorder change nothing --------------------------
+
+
+def _reference_scenario(out: Path) -> None:
+    """A shared run (two PCS instances, three streams), long enough for merges and rekeys."""
+    cfg = Config(
+        test_mode=True, rng_seed=99, delta_s=10.0, b_max=64, n_min=1, k_min=1, rekey_payloads=True
+    )
+    configs = [cfg, dataclasses.replace(cfg, n_min=4, k_min=2)]
+    run_phase2(out, cfg, SimSettings(rows=2, cols=2, vehicles=6, seed=9), 400.0, 16, 9,
+               streams=all_streams(9)[:3], variants=configs)  # fmt: skip
+
+
+@pytest.mark.parametrize("switch", ["STREAMING_EXPORT", "RECORDER_INCREMENTAL"])
+def test_fast_paths_equal_their_references(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    import json
+
+    from rangesse.eval import trace_export
+
+    _reference_scenario(tmp_path / "fast")
+    monkeypatch.setattr(trace_export, switch, False)
+    _reference_scenario(tmp_path / "reference")
+    assert compare_folders(tmp_path / "fast", tmp_path / "reference") == []
+    truth = json.loads(
+        (
+            tmp_path / "fast" / "nk1_1" / "limits__all_l2" / "ground_truth" / "ground_truth.json"
+        ).read_text()
+    )
+    causes = {r["cause"] for r in truth["records"]}
+    assert causes == {"insert", "rekey"}  # the recorder's rekey path was exercised
+    assert any(i["gone"] is not None for i in truth["indexes"])  # and merged-away indexes
+    assert not list((tmp_path / "fast").glob(".raw-*"))  # the raw traces were removed
+
+
+def test_incremental_recorder_sees_deletes_and_clears_its_log() -> None:
+    """Both recorders on one simulation, through ingests, merges and deletes (a state change
+    with no location change, which runs never make): the same intervals and indexes."""
+    from rangesse.eval.trace_export import P2Recorder
+    from rangesse.pcs.state import RecordState
+    from rangesse.sim.simulation import Simulation
+
+    cfg = Config(test_mode=True, rng_seed=5, delta_s=10.0, b_max=64, n_min=2, k_min=1,
+                 rekey_payloads=True)  # fmt: skip
+    sim = Simulation(cfg, SimSettings(rows=2, cols=2, vehicles=4, seed=5))
+    fast, full = P2Recorder(sim, 0, True), P2Recorder(sim, 0, False)
+    for step in range(240):
+        sim.step()
+        if step in (120, 180):
+            with sim.state.reader() as db:
+                handles = [
+                    bytes(r[0])
+                    for r in db.execute(
+                        "SELECT handle FROM directory WHERE state = ?", (RecordState.LIVE.value,)
+                    )
+                ]
+            for h in handles[:: max(1, len(handles) // 5)][:5]:
+                sim.pcs.delete(h)
+        fast.sync()
+        full.sync()
+        with sim.state.reader() as db:
+            assert db.execute("SELECT COUNT(*) FROM temp.recorder_changes").fetchone()[0] == 0
+    assert fast.intervals == full.intervals and fast.indexes == full.indexes
+    assert any(i["deleted_at"] is not None for i in fast.intervals)
+    assert {i["cause"] for i in fast.intervals} == {"insert", "rekey"}
+    sim.close()

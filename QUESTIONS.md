@@ -487,12 +487,14 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
     AT-M1 is accepted; the simulation makes no deletes, so deletion leakage is not evaluated, and the
     results say so. Checkpoints keep counting the queries the cloud sees, and record the number of
     queries asked at each.
-84. **[Open]** **How the hybrid order orients Q-nodes (A §4, #82).** The rule arranges each P-node's children by
+84. **[Resolved]** **How the hybrid order orients Q-nodes (A §4, #82).** The rule arranges each P-node's children by
     their spectral position, but a Q-node's children are fixed only up to reversing that Q-node, and each
     Q-node reverses on its own. *Reading for now:* the same stated rule orients each Q-node: it is reversed
     when its first child's mean spectral position is after its last child's. Without this the hybrid order
     would keep arbitrary Q-node orientations, which the spectral order already resolves.
     (`rangesse/attacks/pqtree.py` `frontier`)
+    *Resolution:* accepted as read. Each Q-node is oriented by the same stated rule as the P-nodes; no
+    code change.
 85. **[Resolved]** **Where seriation places records no query fetched (A §3, A §4).** A spectral order (and so the
     hybrid order) has no evidence about a record that no fetch set contains. Appending such records at one end,
     as AT-M1 did, puts them at an extreme: after orientation they took the top ranks, so quantile matching

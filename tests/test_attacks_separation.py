@@ -15,7 +15,7 @@ from rangesse.attacks.views import NotAnAdversaryView, load_cloud_view, load_rsu
 
 PACKAGE = Path(prior.__file__).parent
 # Scoring and harness side: may read ground truth or run simulations; never imported by attacks
-SCORING_SIDE = {"score", "runner", "sampler", "publicdata", "cache"}
+SCORING_SIDE = {"score", "runner", "sampler", "publicdata", "cache", "a1final", "consistency"}
 STDLIB_OK = {
     "__future__", "collections", "dataclasses", "itertools", "json", "math", "pathlib",
     "typing", "bisect", "functools", "heapq", "statistics", "re", "warnings", "gzip", "time",

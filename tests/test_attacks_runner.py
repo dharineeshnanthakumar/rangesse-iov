@@ -54,7 +54,8 @@ def test_quick_results_follow_section_8(quick: Path) -> None:
     assert {"baseline_tau", "advantage_pq", "queries_asked"} <= set(a1[0])
     assert {r["variant"] for r in a1} >= {"main", "no_past_windows", "scoped_route"}
     summary = rows(quick / "A1_summary.csv")
-    assert summary and "tau_pq_ci95" in summary[0] and "seed" not in summary[0]
+    assert summary and "tau_pq_ci95" in summary[0]
+    assert all(r["seed"] == "" for r in summary if r["checkpoint"] != runner.SINGLE_SEED)
     a2 = rows(quick / "A2.csv")
     assert {r["estimator"] for r in a2} == {"interval", "naive", "spectral"}
     assert {r["orientation"] for r in a2} == {"oracle", "workload_fit", "naive_rule"}
@@ -355,3 +356,85 @@ def test_task_results_are_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     runner.cached_task(("A1", "quick", 2, None), "w", "t", str(tmp_path))
     assert len(calls) == 2  # another task, another key
     assert runner.task_key(task) != runner.task_key(("A1", "full", 1, None))
+
+
+def test_common_final_checkpoint_pools_every_seed(quick: Path) -> None:
+    """Each stream gets a checkpoint every seed reaches (the smallest of the seeds' last visible
+    query counts), so its summary rows pool all seeds; each seed's own last count stays as a
+    single-seed row; the rerun reproduces the run's own rows at a fixed checkpoint."""
+    for name in ("A1", "A2"):
+        got = rows(quick / f"{name}.csv")
+        assert {r["checkpoint"] for r in got} == {
+            runner.FIXED,
+            runner.COMMON_FINAL,
+            runner.SINGLE_SEED,
+        }
+        last: dict[tuple[str, ...], dict[str, int]] = {}
+        for r in got:  # a seed's last count: its largest checkpoint
+            if r["checkpoint"] != runner.COMMON_FINAL:
+                per_seed = last.setdefault((r["workload"], r["fetch_policy"], r["variant"]), {})
+                per_seed[r["seed"]] = max(per_seed.get(r["seed"], 0), int(r["queries"]))
+        for r in got:
+            if r["checkpoint"] == runner.COMMON_FINAL:
+                per = last[(r["workload"], r["fetch_policy"], r["variant"])]
+                assert int(r["queries"]) == min(per.values())
+        summary = rows(quick / f"{name}_summary.csv")
+        common = [r for r in summary if r["checkpoint"] == runner.COMMON_FINAL]
+        single = [r for r in summary if r["checkpoint"] == runner.SINGLE_SEED]
+        assert common and all(r["seeds"] == "2" for r in common)
+        assert single and all(r["seeds"] == "1" and r["seed"] in ("1", "2") for r in single)
+    meta = json.loads((quick / "A1.json").read_text())["common_final"]
+    check = meta["reproduction_check"]
+    assert check["rows_checked"]["A1"] > 0 and check["rows_checked"]["A2"] > 0
+    assert check["rows_differing"] == {"A1": [], "A2": []}
+
+
+def test_consistency_check_passes_and_catches_gaps(quick: Path, tmp_path: Path) -> None:
+    import shutil
+
+    from rangesse.attacks import consistency
+
+    src = consistency.working_tree_source()
+    rep = consistency.check(quick, quick / "traces", src, clean_git=False)
+    assert rep.ok, [c for c in rep.checks if not c["ok"]]
+    # Each kind of damage is caught by the check meant for it
+    damages = {
+        "row": "CSVs and summaries match the task results",
+        "task": "task results: every planned task has its result under its key at the run's commit",
+        "summary": "CSVs and summaries match the task results",
+        "seed": "expected rows: every (attack, setting, seed) is there",
+    }
+    for damage, failing in damages.items():
+        copy = tmp_path / damage
+        shutil.copytree(quick, copy, ignore=shutil.ignore_patterns("traces"))
+        if damage == "row":
+            lines = (copy / "A3.csv").read_text().splitlines(keepends=True)
+            (copy / "A3.csv").write_text("".join(lines[:-1]))
+        elif damage == "task":
+            next((copy / "task_results").glob("A6c_*.json")).unlink()
+        elif damage == "summary":
+            text = (copy / "A6c_summary.csv").read_text().splitlines(keepends=True)
+            cells = text[1].split(",")
+            cells[-1] = "9.9\n"
+            (copy / "A6c_summary.csv").write_text(text[0] + ",".join(cells) + "".join(text[2:]))
+        else:  # one seed's row of one A3 setting, gone from its task result
+            path = next((copy / "task_results").glob("A3_1_main_*.json"))
+            data = json.loads(path.read_text())
+            data["A3"].pop()
+            path.write_text(json.dumps(data))
+        bad = consistency.check(copy, quick / "traces", src, clean_git=False)
+        assert failing in {c["check"] for c in bad.checks if not c["ok"]}, damage
+
+
+def test_reproduction_check_reports_a_changed_row() -> None:
+    from rangesse.attacks import a1final
+
+    run = [{"seed": 1, "workload": "uniform", "fetch_policy": "all_l2", "variant": "main",
+            "queries": 10, "tau_pq": 0.5, "checkpoint": runner.FIXED}]  # fmt: skip
+    same = [{**run[0], "checkpoint": "verify"}]
+    assert a1final.reproduction_diffs(run, same) == []
+    changed = [{**same[0], "tau_pq": 0.6}]
+    assert a1final.reproduction_diffs(run, changed) == [
+        {"seed": 1, "workload": "uniform", "fetch_policy": "all_l2", "variant": "main",
+         "queries": 10}
+    ]  # fmt: skip

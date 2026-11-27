@@ -242,6 +242,59 @@ def summarise(rows: Sequence[dict[str, Any]], keys: Sequence[str]) -> list[dict[
     return out
 
 
+A3_KEYS = ("n_min", "k_min", "area_type", "workload", "fetch_policy", "variant", "definition",
+           "area_class")  # fmt: skip
+# The setting columns each attack's summary groups by (mean and interval over seeds)
+SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
+    "A1": ("workload", "fetch_policy", "variant", "checkpoint", "queries"),
+    "A1_ownership": ("workload", "fetch_policy", "variant"),
+    "A2": (
+        "workload",
+        "fetch_policy",
+        "estimator",
+        "prior",
+        "orientation",
+        "scope",
+        "checkpoint",
+        "queries",
+    ),
+    "A3": A3_KEYS,
+    "A3_balance": A3_KEYS[:-1],
+    "A3_vehicles_per_index": ("n_min", "k_min", "area_type"),
+    "A3_indexing": ("n_min", "k_min", "area_type", "reason"),
+    "A6a": ("rsu_id", "estimator"),
+    "A6b": ("rsu_id", "workload", "fetch_policy"),
+    "A6c": ("vehicles",),
+}
+# A1/A2 checkpoint labels: a fixed query count; the smallest of the seeds' last visible query
+# counts on that stream (every seed has it, so it gets an interval); one seed's own last
+# visible query (a count only that seed has, so a single-seed row)
+FIXED, COMMON_FINAL, SINGLE_SEED = "fixed", "common_final", "final_single_seed"
+
+
+def label_checkpoints(p: Profile, rows: Sequence[dict[str, Any]]) -> None:
+    """Set each A1/A2 row's ``checkpoint`` label (rows already labelled keep theirs)."""
+    last: dict[tuple[Any, ...], int] = {}
+    for r in rows:
+        k = (r["seed"], r["workload"], r["fetch_policy"], r["variant"])
+        last[k] = max(last.get(k, 0), r["queries"])
+    for r in rows:
+        if "checkpoint" not in r:
+            final = last[(r["seed"], r["workload"], r["fetch_policy"], r["variant"])]
+            fixed = r["queries"] in p.a1_checkpoints or r["queries"] != final
+            r["checkpoint"] = FIXED if fixed else SINGLE_SEED
+
+
+def summary_of(name: str, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """An attack's summary rows. Single-seed A1/A2 rows are summarised per seed."""
+    keys = SUMMARY_KEYS[name]
+    if "checkpoint" not in keys:
+        return summarise(rows, keys)
+    pooled = [r for r in rows if r.get("checkpoint") != SINGLE_SEED]
+    single = [r for r in rows if r.get("checkpoint") == SINGLE_SEED]
+    return summarise(pooled, keys) + summarise(single, (*keys, "seed"))
+
+
 def progress(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
@@ -299,6 +352,49 @@ def trace(traces: Path, spec: dict[str, Any], generate: Any) -> Path:
     return folder
 
 
+def stream_workload(p: Profile, s: Stream) -> str:
+    """The profile's workload name of an A1/A2 stream."""
+    assert s.workload is not None
+    return next(w for w in p.a1_workloads if workload_from(w, 1, 0, 256).name == s.workload.name)
+
+
+def a1a2_stream(
+    p: Profile,
+    seed: int,
+    s: Stream,
+    folder: Path,
+    priors: dict[tuple[str, str], A2Prior],
+    checkpoints: Sequence[int] | None = None,
+) -> dict[str, Any]:
+    """A1 and A2 on one stream of a cached A1/A2 trace, scored at ``checkpoints`` (default:
+    the profile's fixed checkpoints and the stream's last visible query)."""
+    wl = stream_workload(p, s)
+    labels = {"seed": seed, "workload": wl, "fetch_policy": s.fetch_policy, "variant": _variant(s)}
+    base = folder / s.name
+    view = load_cloud_view(base / "adversary" / "cloud")
+    truth = score.load_ground_truth(base / "ground_truth")
+    if checkpoints is None:
+        checkpoints = (*p.a1_checkpoints, len(view.queries))
+    a1 = run_a1(view, A1Prior(), tuple(sorted(set(checkpoints))), p.a1_time_cap_s)
+    own = score.score_ownership(a1.ownership, truth)
+    own.pop("mismatched", None)
+    a1_rows = [{**labels, **r, "indexes_capped": len(a1.capped)} for r in score.score_a1(a1, truth)]
+    a2_rows = []
+    if labels["variant"] == "main":
+        for prior_name in ("matched", "mismatched"):
+            prior = priors[(wl, prior_name)]
+            for est in ESTIMATORS:
+                for r in score.score_a2(run_a2(a1, prior, est), truth, prior_name):
+                    a2_rows.append({**labels, **r})
+    return {
+        "A1": a1_rows,
+        "A2": a2_rows,
+        "A1_ownership": {**labels, **own},
+        "capped": a1.capped,
+        "visible": len(view.queries),
+    }
+
+
 def run_a1a2(p: Profile, seed: int, work: Path, traces: Path) -> dict[str, Any]:
     settings = SimSettings(rows=p.a1_grid, cols=p.a1_grid, vehicles=p.a1_vehicles, seed=seed)
     cfg = Config(n_min=p.a1_nk[0], k_min=p.a1_nk[1])
@@ -323,33 +419,13 @@ def run_a1a2(p: Profile, seed: int, work: Path, traces: Path) -> dict[str, Any]:
     a1_rows, a2_rows, own_rows = [], [], []
     capped: dict[str, Any] = {}
     for s in streams:
-        assert s.workload is not None
-        wl = next(w for w in p.a1_workloads if workload_from(w, 1, 0, 256).name == s.workload.name)
-        labels = {
-            "seed": seed,
-            "workload": wl,
-            "fetch_policy": s.fetch_policy,
-            "variant": _variant(s),
-        }
-        base = folder / s.name
-        view = load_cloud_view(base / "adversary" / "cloud")
-        truth = score.load_ground_truth(base / "ground_truth")
-        checkpoints = tuple(sorted({*p.a1_checkpoints, len(view.queries)}))
-        a1 = run_a1(view, A1Prior(), checkpoints, p.a1_time_cap_s)
-        if a1.capped:
-            capped[s.name] = a1.capped
-        own = score.score_ownership(a1.ownership, truth)
-        own.pop("mismatched", None)
-        own_rows.append({**labels, **own})
-        for r in score.score_a1(a1, truth):
-            a1_rows.append({**labels, **r, "indexes_capped": len(a1.capped)})
-        if labels["variant"] == "main":
-            for prior_name in ("matched", "mismatched"):
-                prior = priors[(wl, prior_name)]
-                for est in ESTIMATORS:
-                    for r in score.score_a2(run_a2(a1, prior, est), truth, prior_name):
-                        a2_rows.append({**labels, **r})
-        progress(f"  A1/A2 seed {seed} {s.name}: {len(view.queries)} visible queries")
+        got = a1a2_stream(p, seed, s, folder, priors)
+        a1_rows += got["A1"]
+        a2_rows += got["A2"]
+        own_rows.append(got["A1_ownership"])
+        if got["capped"]:
+            capped[s.name] = got["capped"]
+        progress(f"  A1/A2 seed {seed} {s.name}: {got['visible']} visible queries")
     meta = {
         "a2_priors": {
             str(seed): {f"{wl}/{name}": pr.to_metadata() for (wl, name), pr in priors.items()}
@@ -907,10 +983,10 @@ def main(argv: list[str] | None = None) -> int:
                 rows.setdefault(name, []).extend(got)
         merge_meta(meta, r["meta"])
 
-    def finish(name: str, keys: Sequence[str], extra: dict[str, Any], seeds: Sequence[int]) -> None:
+    def finish(name: str, extra: dict[str, Any], seeds: Sequence[int]) -> None:
         got = rows.get(name, [])
         write_rows(out / f"{name}.csv", got)
-        write_rows(out / f"{name}_summary.csv", summarise(got, keys))
+        write_rows(out / f"{name}_summary.csv", summary_of(name, got))
         body = {**common, "seeds": list(seeds), **extra, "attack": name,
                 "runtime_s": round(time.time() - started, 1)}  # fmt: skip
         (out / f"{name}.json").write_text(json.dumps(body, indent=2, default=str) + "\n")
@@ -924,18 +1000,24 @@ def main(argv: list[str] | None = None) -> int:
             "a1_capped": meta.get("a1_capped", {}),
             "workloads": list(p.a1_workloads),
             "limit_thresholds": list(LIMIT_THRESHOLDS),
-            "checkpoint_note": "queries = queries the cloud saw, at fixed counts and at the "
-            "stream's last visible query; queries_asked alongside (#83)",
+            "checkpoint_note": "queries = queries the cloud saw (#83), queries_asked alongside; "
+            "checkpoint = 'fixed' (a fixed count), 'common_final' (every seed's, see "
+            "common_final) or 'final_single_seed' (one seed's own last visible query)",
             "traces": {k: v for k, v in traces_meta.items() if k.startswith("A1A2/")},
         }
-        finish("A1", ("workload", "fetch_policy", "variant", "queries"), a1meta, p.a1_seeds)
-        finish("A1_ownership", ("workload", "fetch_policy", "variant"), {}, p.a1_seeds)
-        finish(
-            "A2",
-            ("workload", "fetch_policy", "estimator", "prior", "orientation", "scope", "queries"),
-            a1meta,
-            p.a1_seeds,
-        )
+        if len(p.a1_seeds) > 1:
+            from rangesse.attacks import a1final  # imports this module
+
+            folders = {s: traces / traces_meta[f"A1A2/{s}"]["key"] for s in p.a1_seeds}
+            a1meta.update(
+                a1final.add_common_final(p, rows, meta.get("a2_priors", {}), folders, workers)
+            )
+        else:
+            label_checkpoints(p, rows.get("A1", []))
+            label_checkpoints(p, rows.get("A2", []))
+        finish("A1", a1meta, p.a1_seeds)
+        finish("A1_ownership", {}, p.a1_seeds)
+        finish("A2", a1meta, p.a1_seeds)
     if "A3" in only:
         a3meta = {
             "limit_thresholds": list(LIMIT_THRESHOLDS),
@@ -949,25 +1031,21 @@ def main(argv: list[str] | None = None) -> int:
             "k_min); the PCS instances agree on every ack status (checked)",
             "traces": {k: v for k, v in traces_meta.items() if k.startswith("A3/")},
         }
-        keys = ("n_min", "k_min", "area_type", "workload", "fetch_policy", "variant",
-                "definition", "area_class")  # fmt: skip
-        finish("A3", keys, a3meta, p.seeds)
-        finish("A3_balance", keys[:-1], {}, p.seeds)
-        finish("A3_vehicles_per_index", ("n_min", "k_min", "area_type"), {}, p.seeds)
-        finish("A3_indexing", ("n_min", "k_min", "area_type", "reason"), {
+        finish("A3", a3meta, p.seeds)
+        finish("A3_balance", {}, p.seeds)
+        finish("A3_vehicles_per_index", {}, p.seeds)
+        finish("A3_indexing", {
             "note": "delay from a record's arrival at the PCS to the first index holding it; "
             "records still unindexed when the run ended"}, p.seeds)  # fmt: skip
         finish(
             "A6a",
-            ("rsu_id", "estimator"),
             {"granted": "A6Prior per RSU (rsu_id, position, coverage, roads, neighbours)"},
             p.seeds,
         )
-        finish("A6b", ("rsu_id", "workload", "fetch_policy"), {}, p.seeds)
+        finish("A6b", {}, p.seeds)
     if "A6" in only:
         finish(
             "A6c",
-            ("vehicles",),
             {
                 "label": "collusion experiment (A §6, A6c)",
                 "reuse": "the fleet equal to the A3 main run's reads that run's RSU views"

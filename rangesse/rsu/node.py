@@ -46,9 +46,17 @@ class RsuNode:
         trace: RsuTrace,
         clock: Callable[[], float] = time.time,
         rng: random.Random | None = None,
+        fetch_rng: random.Random | None = None,
     ) -> None:
-        if rng is not None and not isinstance(rng, random.SystemRandom) and not cfg.test_mode:
-            raise ValueError("a seeded RSU random source is refused outside test_mode")
+        """``rng`` draws flush_ids and shuffles flushes; ``fetch_rng`` shuffles fetch_unsent
+        answers (default: ``rng``). Seeded sources are for test-mode runs only."""
+        for source in (rng, fetch_rng):
+            if (
+                source is not None
+                and not isinstance(source, random.SystemRandom)
+                and not cfg.test_mode
+            ):
+                raise ValueError("a seeded RSU random source is refused outside test_mode")
         self.rsu_id = rsu_id
         self._cfg = cfg
         self._state = state
@@ -56,6 +64,7 @@ class RsuNode:
         self._trace = trace
         self._clock = clock
         self._rng = random.SystemRandom() if rng is None else rng
+        self._fetch_rng = self._rng if fetch_rng is None else fetch_rng
         self._tick_lock = threading.Lock()
         self._next_due = clock() + cfg.flush_interval_s
 
@@ -98,7 +107,7 @@ class RsuNode:
         """Every held envelope, waiting or in an unacknowledged flush, in random order. The
         RSU may not filter or select."""
         held = self._state.held()
-        self._rng.shuffle(held)
+        self._fetch_rng.shuffle(held)
         self._trace.write(
             "fetch_unsent",
             status="ok",

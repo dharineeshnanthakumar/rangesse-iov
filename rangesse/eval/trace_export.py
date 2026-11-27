@@ -26,7 +26,8 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -417,11 +418,12 @@ class P2Recorder(Recorder):
     are captured right after the commit that creates it (SPEC-QUESTION 69). The capture wraps
     this run's PCSState object only; the scheme's code is unchanged."""
 
-    def __init__(self, sim: Any) -> None:
-        super().__init__(sim.pcs, sim.state, clock=lambda: sim.clock.seconds() + _T0(sim))
+    def __init__(self, sim: Any, replica: int = 0) -> None:
+        r = sim.replicas[replica]
+        super().__init__(r.pcs, r.state, clock=lambda: sim.clock.seconds() + _T0(sim))
         self._sim = sim
         self.indexes: dict[str, dict[str, Any]] = {}
-        state = sim.state
+        state = r.state
         for name in ("commit_batch", "commit_merge"):
             original = getattr(state, name)
 
@@ -435,11 +437,11 @@ class P2Recorder(Recorder):
     def _capture_indexes(self) -> None:
         """Every index in the manifest not seen before, with the rids it holds now."""
         now = self._clock()
-        for e in self._sim.state.manifest():
+        for e in self._state.manifest():
             key = e.meta.index_id.hex()
             if key in self.indexes:
                 continue
-            with self._sim.state.reader() as db:
+            with self._state.reader() as db:
                 rids = [
                     bytes(r[0]).hex()
                     for r in db.execute("SELECT rid FROM directory WHERE location = ?", (key,))
@@ -460,7 +462,7 @@ class P2Recorder(Recorder):
         for interval in self.intervals[before:]:
             if interval["cause"] != "insert":
                 continue
-            with self._sim.state.reader() as db:
+            with self._state.reader() as db:
                 row = db.execute(
                     "SELECT vid, seq, rsu_id, region_id FROM directory WHERE rid = ?",
                     (bytes.fromhex(interval["rid"]),),
@@ -471,7 +473,7 @@ class P2Recorder(Recorder):
                 )
         now = self._clock()
         self._capture_indexes()
-        live = {e.meta.index_id.hex() for e in self._sim.state.manifest()}
+        live = {e.meta.index_id.hex() for e in self._state.manifest()}
         for key, entry in self.indexes.items():
             if key not in live and entry["gone"] is None:
                 entry["gone"] = now
@@ -511,6 +513,8 @@ def run_phase2(
     workload: Workload | None = None,
     past_windows: bool = True,
     streams: Sequence[Stream] | None = None,
+    variants: Sequence[Config] | None = None,
+    slots: tuple[int, int] | None = None,
 ) -> dict[str, Path]:
     """Simulate vehicles driving through a grid (rangesse.sim), with location queries spread
     over the run, and export: OUT/adversary/cloud/ (the cloud's trace and view),
@@ -528,7 +532,14 @@ def run_phase2(
     With ``streams``, one simulation serves several query streams (SPEC-QUESTION 92): each
     stream's queries are asked at the same instants and points, with its own ranges, fetch
     policy and windows, and each stream is exported to OUT/<stream name>/ as above. A stream's
-    views leave out every other stream's queries, as if they had not been asked."""
+    views leave out every other stream's queries, as if they had not been asked.
+
+    With ``variants`` (configurations differing in n_min and k_min), one simulation feeds a
+    PCS per variant (SPEC-QUESTION 94, the shared A3 run): the vehicles and RSUs run once, and
+    each variant's streams are exported to OUT/nk<n_min>_<k_min>/<stream name>/. ``cfg`` then
+    gives only the query parameters (m, fresh window). ``slots`` = (first, total) places this
+    run's queries among the instants of a larger shared run, so that a variant run alone gives
+    the same trace as in the shared run (for the equivalence test)."""
     if streams is None:
         if workload is not None:
             queries = len(workload.queries)
@@ -536,7 +547,9 @@ def run_phase2(
     out.mkdir(parents=True, exist_ok=True)
     work = scratch_dir()
     try:
-        return _run_phase2(out, work, cfg, settings, seconds, queries, seed, streams)
+        return _run_phase2(
+            out, work, cfg, settings, seconds, queries, seed, streams, variants, slots
+        )
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -550,6 +563,33 @@ def scratch_dir() -> Path:
     return Path(tempfile.mkdtemp(prefix="rangesse-sim-", dir=base))
 
 
+def variant_label(cfg: Config) -> str:
+    """A variant's folder name: its batching parameters."""
+    return f"nk{cfg.n_min}_{cfg.k_min}"
+
+
+@contextmanager
+def _one_index_at_a_time() -> Iterator[None]:
+    """Run each query's index searches one after another, in index order, so that the order
+    of the searches in the cloud's trace is reproducible (a seeded test run gives the same
+    trace twice; SPEC-QUESTION 94). The searches are the same either way; only their order
+    in the trace could vary between runs when threads interleave them."""
+    from rangesse.pcs import core
+
+    old = core._MAX_PARALLEL_INDEXES
+    core._MAX_PARALLEL_INDEXES = 1
+    try:
+        yield
+    finally:
+        core._MAX_PARALLEL_INDEXES = old
+
+
+# Each query of each (variant, stream) gets its own instant within the simulation step, so no
+# two of them share a time, and the simulation clock is put back afterwards: queries never move
+# the clock, so a stream's queries happen at the same instants whatever other streams run.
+SLOT_S = 0.001
+
+
 def _run_phase2(
     out: Path,
     work: Path,
@@ -559,6 +599,8 @@ def _run_phase2(
     queries: int,
     seed: int,
     streams: Sequence[Stream],
+    variants: Sequence[Config] | None,
+    slots: tuple[int, int] | None,
 ) -> dict[str, Path]:
     from rangesse.crypto import MasterKeys
     from rangesse.pcs.core import PCS
@@ -566,85 +608,119 @@ def _run_phase2(
     from rangesse.sim.simulation import Simulation  # the simulation imports the PCS stack
 
     single = len(streams) == 1 and streams[0].name == ""
-    trace_path = work / "cs_trace.jsonl"
-    trace_path.unlink(missing_ok=True)
+    configs = list(variants) if variants is not None else [cfg]
+    labels = [variant_label(c) for c in configs]
+    if len(set(labels)) != len(labels):
+        raise ValueError("variants must differ in (n_min, k_min)")
+    first_slot, total_slots = slots or (0, len(configs) * len(streams))
     holder: dict[str, Any] = {}
-    writer = TraceWriter(
-        trace_path, clock=lambda: holder["sim"].clock.seconds() + _T0(holder["sim"])
-    )
+
+    def clock() -> float:
+        return float(holder["sim"].clock.seconds() + _T0(holder["sim"]))
+
+    trace_paths = [work / f"cs_trace{i}.jsonl" for i in range(len(configs))]
+    writers = [TraceWriter(p, clock=clock) for p in trace_paths]
+    stores = [TracedStorage(MemoryStorage(), w) for w in writers]
     keys = MasterKeys.generate()
-    traced = TracedStorage(MemoryStorage(), writer)
-    sim = Simulation(cfg, settings, traced, work, keys=keys)
+    sim = Simulation(
+        configs[0],
+        settings,
+        stores[0],
+        work,
+        keys=keys,
+        replicas=list(zip(configs[1:], stores[1:], strict=True)),
+    )
     holder["sim"] = sim
-    rec = P2Recorder(sim)
-    engines: dict[tuple[str, str], Any] = {(cfg.fetch_policy, cfg.route): sim.query}
-    for s in streams:
-        scfg = s.config(cfg)
-        key = (scfg.fetch_policy, scfg.route)
-        if key not in engines:
-            pcs = PCS(
-                scfg,
-                keys,
-                sim.state,
-                traced,
-                clock_ms=sim.clock.ms,
-                monotonic=lambda: 1000.0 + sim.clock.seconds(),
-            )
-            engines[key] = LocationQuery(pcs, sim.state, sim.registry, sim.hpke, sim.fetcher)
+    recs = [P2Recorder(sim, i) for i in range(len(configs))]
+    engines: dict[tuple[int, str, str], Any] = {}
+    for i, (vcfg, replica) in enumerate(zip(configs, sim.replicas, strict=True)):
+        engines[(i, vcfg.fetch_policy, vcfg.route)] = (
+            sim.query
+            if i == 0
+            else LocationQuery(replica.pcs, replica.state, replica.registry, sim.hpke, sim.fetcher)
+        )
+        for s in streams:
+            scfg = s.config(vcfg)
+            key = (i, scfg.fetch_policy, scfg.route)
+            if key not in engines:
+                pcs = PCS(
+                    scfg,
+                    keys,
+                    replica.state,
+                    replica.store,
+                    clock_ms=sim.clock.ms,
+                    monotonic=lambda: 1000.0 + sim.clock.seconds(),
+                )
+                engines[key] = LocationQuery(
+                    pcs, replica.state, replica.registry, sim.hpke, sim.fetcher
+                )
     gen = np.random.default_rng(seed)
     l_ms = int(cfg.fresh_window * 1000)
     radii = (100.0, 300.0, 600.0, 1000.0)
     times = sorted(float(t) for t in gen.uniform(60, seconds, size=queries))
-    asked: dict[str, list[dict[str, Any]]] = {s.name: [] for s in streams}
-    for qi, at in enumerate(times):
-        while sim.clock.t < at:
-            sim.step()
+    asked: dict[tuple[int, str], list[dict[str, Any]]] = {
+        (i, s.name): [] for i in range(len(configs)) for s in streams
+    }
+    step_t, in_step = -1.0, 0
+    with _one_index_at_a_time():
+        for qi, at in enumerate(times):
+            while sim.clock.t < at:
+                sim.step()
+                for rec in recs:
+                    rec.sync()
+            site = sim.layout.rsus[int(gen.integers(len(sim.layout.rsus)))]
+            lat = site.lat + float(gen.normal(0, 0.001))
+            lon = site.lon + float(gen.normal(0, 0.001))
+            r = float(radii[int(gen.integers(len(radii)))])
+            lo0, hi0 = sorted(int(x) for x in gen.integers(0, cfg.m, size=2))
+            now = sim.clock.ms()
+            t2_0 = None if gen.random() < 0.5 else now - l_ms - int(gen.integers(1, 600_000))
+            selected = sim.query.select(lat, lon, r)
+            here = sim.clock.t
+            in_step = in_step + 1 if here == step_t else 0
+            step_t = here
+            for i, vcfg in enumerate(configs):
+                for j, s in enumerate(streams):
+                    # Drawn above all the same, so the other draws do not move
+                    lo, hi = (
+                        (lo0, hi0)
+                        if s.workload is None
+                        else (s.workload.queries[qi].lo, s.workload.queries[qi].hi)
+                    )
+                    t2 = t2_0 if s.past_windows else None
+                    slot = in_step * total_slots + first_slot + i * len(streams) + j
+                    offset = SLOT_S / 2 + SLOT_S * slot
+                    if offset >= settings.step_s:
+                        raise RuntimeError("too many queries in one simulation step")
+                    sim.clock.t = here + offset  # this query's own instant
+                    start = clock()
+                    scfg = s.config(vcfg)
+                    engine = engines[(i, scfg.fetch_policy, scfg.route)]
+                    result = engine.query(lo, hi, None, t2, lat, lon, r)
+                    end = clock()
+                    asked[(i, s.name)].append(
+                        {
+                            "lo": lo,
+                            "hi": hi,
+                            "t1": None,
+                            "t2": t2,
+                            "lat": lat,
+                            "lon": lon,
+                            "r_m": r,
+                            "rsus_selected": [e.rsu_id for e in selected],
+                            "regions": sorted({e.region_id for e in selected}),
+                            "rsus_read": t2 is None or t2 >= now - l_ms,
+                            "start": start,
+                            "end": end,
+                            "results": len(result.rows),
+                        }
+                    )
+            sim.clock.t = here
+        sim.drain(600)
+        for rec in recs:
             rec.sync()
-        site = sim.layout.rsus[int(gen.integers(len(sim.layout.rsus)))]
-        lat = site.lat + float(gen.normal(0, 0.001))
-        lon = site.lon + float(gen.normal(0, 0.001))
-        r = float(radii[int(gen.integers(len(radii)))])
-        lo0, hi0 = sorted(int(x) for x in gen.integers(0, cfg.m, size=2))
-        now = sim.clock.ms()
-        t2_0 = None if gen.random() < 0.5 else now - l_ms - int(gen.integers(1, 600_000))
-        selected = sim.query.select(lat, lon, r)
-        for s in streams:
-            # Drawn above all the same, so the other draws do not move
-            lo, hi = (
-                (lo0, hi0)
-                if s.workload is None
-                else (
-                    s.workload.queries[qi].lo,
-                    s.workload.queries[qi].hi,
-                )
-            )
-            t2 = t2_0 if s.past_windows else None
-            sim.clock.t += 0.001  # the query's own instant, apart from every other call
-            start = rec._clock()
-            scfg = s.config(cfg)
-            result = engines[(scfg.fetch_policy, scfg.route)].query(lo, hi, None, t2, lat, lon, r)
-            end = rec._clock()
-            sim.clock.t += 0.001
-            asked[s.name].append(
-                {
-                    "lo": lo,
-                    "hi": hi,
-                    "t1": None,
-                    "t2": t2,
-                    "lat": lat,
-                    "lon": lon,
-                    "r_m": r,
-                    "rsus_selected": [e.rsu_id for e in selected],
-                    "regions": sorted({e.region_id for e in selected}),
-                    "rsus_read": t2 is None or t2 >= now - l_ms,
-                    "start": start,
-                    "end": end,
-                    "results": len(result.rows),
-                }
-            )
-    sim.drain(600)
-    rec.sync()
-    writer.close()
+    for w in writers:
+        w.close()
     for tr in sim.traces.values():
         tr.close()
 
@@ -658,35 +734,44 @@ def _run_phase2(
             "type": "RECORD" if body.type == envelope.EnvType.RECORD else "DELETE",
             "rsu_id": rsu_id,
         }
-    cloud_trace = read_trace(trace_path)
     rsu_traces = {}
     for site in sim.layout.rsus:
         src = work / f"rsu{site.rsu_id}.jsonl"
         rsu_traces[site.rsu_id] = read_rsu_trace(src) if src.exists() else []
     paths: dict[str, Path] = {}
-    for s in streams:
-        base = out if single else out / s.name
-        others = [
-            (q["start"], q["end"]) for o in streams if o.name != s.name for q in asked[o.name]
-        ]
-        paths.update(
-            _export_stream(
+    for i, vcfg in enumerate(configs):
+        cloud_trace = read_trace(trace_paths[i])
+        for s in streams:
+            if variants is None:
+                base = out if single else out / s.name
+            else:
+                base = out / labels[i] / s.name if s.name else out / labels[i]
+            others = [
+                (q["start"], q["end"])
+                for (oi, oname), qs in asked.items()
+                if (oi, oname) != (i, s.name)
+                for q in qs
+            ]
+            found = _export_stream(
                 base,
                 s,
-                cfg,
+                vcfg,
                 settings,
                 seconds,
                 queries,
                 seed,
-                rec,
+                recs[i],
                 sim,
                 digests,
                 cloud_trace,
                 rsu_traces,
-                asked[s.name],
+                asked[(i, s.name)],
                 sorted(others),
+                None if variants is None else labels[i],
             )
-        )
+            prefix = "" if variants is None else f"{labels[i]}/"
+            paths.update({prefix + k: v for k, v in found.items()})
+        del cloud_trace
     sim.close()
     return paths
 
@@ -720,6 +805,7 @@ def _export_stream(
     rsu_traces: dict[int, list[dict[str, Any]]],
     asked: list[dict[str, Any]],
     others: Sequence[tuple[float, float]],
+    variant: str | None = None,
 ) -> dict[str, Path]:
     """One stream's adversary views and ground truth, without the other streams' queries."""
     prefix = f"{stream.name}/" if stream.name else ""
@@ -800,6 +886,9 @@ def _export_stream(
             "grid": [settings.rows, settings.cols],
             "highway_rows": list(settings.highway_rows),
             "delta_s": cfg.delta_s,
+            "n_min": cfg.n_min,
+            "k_min": cfg.k_min,
+            "variant": variant,
         },
     }
     truth_path = base / "ground_truth" / "ground_truth.json"

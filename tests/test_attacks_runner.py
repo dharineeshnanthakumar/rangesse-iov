@@ -306,3 +306,52 @@ def test_indexing_delay_and_unindexed_records() -> None:
     assert got["records"] == 3 and got["indexed"] == 2 and got["unindexed_at_end"] == 1
     assert got["unindexed_share"] == pytest.approx(1 / 3)
     assert got["delay_max_s"] == 10.0 and got["delay_median_s"] == pytest.approx(9.0)
+
+
+# --- Scheduling and the result cache -----------------------------------------------------------
+
+
+def _timed_job(task: tuple[str, str, int, object], log: str) -> dict[str, object]:
+    """A stand-in task for the scheduler test: notes when it ran."""
+    import time
+
+    start = time.time()
+    time.sleep(0.4)
+    with open(log, "a") as fh:
+        fh.write(f"{task[0]} {start} {time.time()}\n")
+    return {"task": list(task)}
+
+
+def test_schedule_caps_concurrent_a1_tasks(tmp_path: Path) -> None:
+    import functools
+    import itertools
+
+    log = tmp_path / "log"
+    jobs = [("A1", "quick", s, None) for s in (1, 2, 3)] + [
+        ("A3", "quick", s, "main") for s in (1, 2, 3)
+    ]
+    got = runner.schedule(jobs, 3, 1, functools.partial(_timed_job, log=str(log)))
+    assert [g["task"] for g in got] == [list(j) for j in jobs]  # results in the jobs' order
+    spans = [line.split() for line in log.read_text().splitlines()]
+    a1 = sorted((float(a), float(b)) for kind, a, b in spans if kind == "A1")
+    assert all(b1 <= a2 + 0.05 for (_, b1), (a2, _) in itertools.pairwise(a1))
+    every = sorted((float(a), float(b)) for _, a, b in spans)
+    peak = max(sum(1 for a, b in every if a <= t < b) for t, _ in every)
+    assert peak <= 3
+
+
+def test_task_results_are_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[object] = []
+
+    def fake(task: object, work: str, traces: str) -> dict[str, object]:
+        calls.append(task)
+        return {"A1": [{"seed": 1}], "meta": {}}
+
+    monkeypatch.setattr(runner, "run_task", fake)
+    task = ("A1", "quick", 1, None)
+    first = runner.cached_task(task, "w", "t", str(tmp_path))
+    again = runner.cached_task(task, "w", "t", str(tmp_path))
+    assert first == again and len(calls) == 1
+    runner.cached_task(("A1", "quick", 2, None), "w", "t", str(tmp_path))
+    assert len(calls) == 2  # another task, another key
+    assert runner.task_key(task) != runner.task_key(("A1", "full", 1, None))

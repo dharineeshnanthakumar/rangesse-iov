@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
+import hashlib
 import json
 import math
 import multiprocessing
@@ -32,7 +34,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -94,6 +96,7 @@ class Profile:
     prior_seconds: float  # length of the independent simulation behind the matched prior
     # Running
     workers: int  # settings run at once, in worker processes
+    a1_parallel: int  # at most this many A1/A2 tasks at once (each holds a large trace)
     mode: str  # trace mode: "real" or "leakage_only" (SPEC-QUESTION 94)
 
 
@@ -122,6 +125,7 @@ QUICK = Profile(
     a6c_seconds=300.0,
     prior_seconds=300.0,
     workers=2,
+    a1_parallel=1,
     mode="real",
 )
 
@@ -158,6 +162,7 @@ FULL = Profile(
     a6c_seconds=1800.0,
     prior_seconds=1800.0,
     workers=4,
+    a1_parallel=2,
     mode="leakage_only",
 )
 PROFILES = {p.name: p for p in (QUICK, FULL)}
@@ -614,6 +619,68 @@ def run_a6c_fleet(p: Profile, seed: int, fleet: int, traces: Path) -> dict[str, 
     return {"A6c": rows, "meta": {"traces": {f"A6c/{seed}/{fleet}": cache.manifest(folder)}}}
 
 
+def task_key(task: tuple[str, str, int, Any]) -> str:
+    """A finished task's cache key: the task, the profile's settings and the source of the
+    whole package (attacks included), so any code or setting change runs it again."""
+    kind, profile, seed, extra = task
+    h = hashlib.sha256()
+    h.update(json.dumps([kind, seed, extra, asdict(PROFILES[profile])], default=str).encode())
+    for path in sorted(cache.PACKAGE.rglob("*.py")):
+        h.update(str(path.relative_to(cache.PACKAGE)).encode())
+        h.update(path.read_bytes())
+    return f"{kind}_{seed}_{extra}_{h.hexdigest()[:16]}"
+
+
+def cached_task(
+    task: tuple[str, str, int, Any], work: str, traces: str, results: str
+) -> dict[str, Any]:
+    """A task's result from the result cache, or run it and keep the result there."""
+    path = Path(results) / f"{task_key(task)}.json"
+    if path.exists():
+        progress(f"  {task[0]} seed {task[2]} {task[3] or ''}: cached result")
+        data: dict[str, Any] = json.loads(path.read_text())
+        return data
+    result = run_task(task, work, traces)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".partial")
+    tmp.write_text(json.dumps(result, default=str))
+    tmp.replace(path)
+    return result
+
+
+def schedule(
+    jobs: Sequence[tuple[str, str, int, Any]],
+    workers: int,
+    a1_parallel: int,
+    run: Any,
+) -> list[dict[str, Any]]:
+    """Run the jobs on ``workers`` processes, in order, never more than ``a1_parallel`` A1/A2
+    jobs at once (an A1/A2 job waits for a slot; the others go ahead of it). Results are in
+    the jobs' order."""
+    results: dict[int, dict[str, Any]] = {}
+    ctx = multiprocessing.get_context("forkserver")
+    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
+        waiting = list(enumerate(jobs))
+        running: dict[Any, tuple[int, str]] = {}
+        while waiting or running:
+            a1_now = sum(1 for _, kind in running.values() if kind == "A1")
+            while len(running) < workers:
+                pick = next(
+                    (k for k, (_, t) in enumerate(waiting) if t[0] != "A1" or a1_now < a1_parallel),
+                    None,
+                )
+                if pick is None:
+                    break
+                i, t = waiting.pop(pick)
+                running[pool.submit(run, t)] = (i, t[0])
+                a1_now += t[0] == "A1"
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            for f in done:
+                i, _ = running.pop(f)
+                results[i] = f.result()
+    return [results[i] for i in range(len(jobs))]
+
+
 def run_task(task: tuple[str, str, int, Any], work: str, traces: str) -> dict[str, Any]:
     """One unit of work, in a worker process: ("A1", profile, seed, None), ("A3", profile,
     seed, area) or ("A6c", profile, seed, fleet)."""
@@ -776,6 +843,7 @@ def estimate(p: Profile) -> dict[str, Any]:
         "a3_not_attacked": [list(s) for s in p.a3_skip],
         "a6c_simulations": len([t for t in tasks(p, {"A6"} | {"A3"}) if t[0] == "A6c"]),
         "a6c_reuses_a3_main": reuses_a3(p),
+        "a1_parallel": p.a1_parallel,
     }
 
 
@@ -790,6 +858,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--work-dir", help="scratch space for prior simulations (default OUT/tmp)")
     ap.add_argument("--traces", help="trace cache (default OUT/traces)")
     ap.add_argument("--workers", type=int, help="worker processes (default: the profile's)")
+    ap.add_argument(
+        "--task",
+        help="run one task only and keep its result in the result cache, e.g. A1:1, A3:2:main "
+        "or A6c:3:10 (no summaries are written)",
+    )
     args = ap.parse_args(argv)
     if args.estimate:
         print(json.dumps(estimate(FULL), indent=2))
@@ -798,7 +871,15 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     work = Path(args.work_dir) if args.work_dir else out / "tmp"
     traces = Path(args.traces) if args.traces else out / "traces"
+    store = out / "task_results"
     work.mkdir(parents=True, exist_ok=True)
+    if args.task:
+        kind, seed, *rest = args.task.split(":")
+        extra: Any = rest[0] if rest else None
+        if kind == "A6c" and extra is not None:
+            extra = int(extra)
+        cached_task((kind, p.name, int(seed), extra), str(work), str(traces), str(store))
+        return 0
     only = {x.strip().upper() for x in args.only.split(",")}
     workers = args.workers or p.workers
     started = time.time()
@@ -816,14 +897,8 @@ def main(argv: list[str] | None = None) -> int:
     }
     jobs = tasks(p, only)
     progress(f"{len(jobs)} tasks on {workers} worker(s), trace mode {p.mode}")
-    results: list[dict[str, Any]] = []
-    if workers > 1:
-        ctx = multiprocessing.get_context("forkserver")
-        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
-            futures = [pool.submit(run_task, t, str(work), str(traces)) for t in jobs]
-            results = [f.result() for f in futures]
-    else:
-        results = [run_task(t, str(work), str(traces)) for t in jobs]
+    run = functools.partial(cached_task, work=str(work), traces=str(traces), results=str(store))
+    results = schedule(jobs, workers, p.a1_parallel, run) if workers > 1 else [run(t) for t in jobs]
     rows: dict[str, list[dict[str, Any]]] = {}
     meta: dict[str, Any] = {}
     for r in results:

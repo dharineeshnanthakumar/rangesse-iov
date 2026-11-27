@@ -1,0 +1,16 @@
+seed,label,vehicles,vehicles_per_rsu,source,seconds,pairs,links,accuracy,random_baseline,advantage
+1,collusion experiment,60,6.666667,A3 main run (2400 s),2400.0,24,933,0.969989,0.701273,0.268716
+2,collusion experiment,60,6.666667,A3 main run (2400 s),2400.0,24,873,0.980527,0.755185,0.225342
+3,collusion experiment,60,6.666667,A3 main run (2400 s),2400.0,24,878,0.977221,0.732345,0.244876
+4,collusion experiment,60,6.666667,A3 main run (2400 s),2400.0,24,947,0.969377,0.708227,0.26115
+5,collusion experiment,60,6.666667,A3 main run (2400 s),2400.0,24,936,0.980769,0.715687,0.265082
+1,collusion experiment,10,1.111111,own run,1800.0,24,109,0.990826,0.943425,0.047401
+1,collusion experiment,30,3.333333,own run,1800.0,24,336,0.988095,0.826389,0.161706
+2,collusion experiment,10,1.111111,own run,1800.0,24,79,1.0,0.968354,0.031646
+2,collusion experiment,30,3.333333,own run,1800.0,24,311,0.983923,0.845927,0.137996
+3,collusion experiment,10,1.111111,own run,1800.0,24,105,1.0,0.915873,0.084127
+3,collusion experiment,30,3.333333,own run,1800.0,24,293,0.986348,0.810353,0.175995
+4,collusion experiment,10,1.111111,own run,1800.0,24,127,1.0,0.972441,0.027559
+4,collusion experiment,30,3.333333,own run,1800.0,24,363,0.986226,0.827686,0.15854
+5,collusion experiment,10,1.111111,own run,1800.0,24,101,1.0,0.937294,0.062706
+5,collusion experiment,30,3.333333,own run,1800.0,24,337,0.997033,0.829822,0.167211

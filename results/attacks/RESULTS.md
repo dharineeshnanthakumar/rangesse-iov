@@ -8,6 +8,9 @@
 - **Intervals:** each entry is the mean ± the half-width of a 95% confidence interval over seeds, using Student t with n − 1 degrees of freedom.
 - **Full data:** per-seed rows and every checkpoint are in the CSVs next to this file.
 - **Rescoring:** A1/A2's common final checkpoint was added afterwards (commit `b1fbe20`) by rerunning A1/A2 on the cached traces. No trace was regenerated.
+- **A3 rescoring:** A3 was rescored afterwards per #95–#97 (commit `49b6b9c`), from the cached traces. Only the public calibration simulation was rerun, and its rates were asserted equal to the run's.
+  - The rescore ran with `OPENBLAS_NUM_THREADS=1`. A first attempt with default BLAS threading oversubscribed 8 cores (load 36) and finished nothing in 30 min. It was stopped; its logs are in `logs/a3rescore.attempt*`.
+- **Test suite:** `test_batching.py::test_parallel_builds[4]` failed once in the full suite under load (1030 passed, 1 failed). Rerun alone it passes (`tests/test_batching.py`: 39 passed, 2026-11-28), so that failure is noted as load-dependent.
 
 **Consistency check** (`python -m rangesse.attacks.consistency`; this replaces the lost exit code): **PASS**.
 - Checked before the rescoring (`consistency_as_run.json`) and after it (`consistency.json`).
@@ -94,33 +97,60 @@ Setup:
 
 ## A3: per-vehicle speeding inference (cloud), by (n_min, k_min) × area type
 
-> **Withheld, not for reporting** (2026-11-27 diagnostic, `A3_DIAGNOSTIC.md`; QUESTIONS.md #95–#97):
-> - **Baseline:** it predicts backwards in this simulation, because fast vehicles leave fewer records.
-> - **Confident negatives:** they cannot occur under the default `i1_mode = "local"` without past
->   windows, and they are wrong about half the time with past windows.
-> - **Upper bound:** an attacker using the same leakage reaches 0.86 accuracy in sparse (1, 1). The
->   pipeline gets 0.43, because it is given end-of-run consolidated indexes and pools over the area.
->
-> The table below is the run's output as it stands, kept for the record. The indexing columns are
-> unaffected.
+Rescored from the cached traces under #95–#97 (commit `49b6b9c`, 70 min; `A3.json` → `a3_rescored`). All six attacked settings were rescored; none is marked "not rescored". The 2026-11-27 diagnostic that withheld the earlier table is in `A3_DIAGNOSTIC.md`.
 
 Setup:
-- **Targets:** speeding means over the road's posted limit. Workload `realistic_limits`, fetch `all_l2`, main variant, all targets, about 50% speeding by construction.
-- **Baseline:** the prior-only guess.
-- **Vehicles per index:** the median over indexes.
-- **Confident-negative error rate:** the share of confident "not speeding" calls that were wrong, from the `live_only` stream, the only one that produces confident negatives; n is the number of such calls per seed.
-- **Indexing:** the time from a record's arrival at the PCS to its first index, and how many records were still unindexed when the run ended. This is shown for every setting, including the two "too few indexes" settings, which were not attacked.
+- **Targets:** 500 per seed, about 50% speeding by construction. Speeding means over the posted limit of V's road.
+- **Attack:** uses every index that held the area's records for W at any time, including indexes later consolidated. Each index is scored on its own c and n, and the indexes are combined by presence overlap. Cloud-logged information and the public prior only. There are no confident negatives (#96).
+- **Fitted baseline:** P(speeding | road type, m), fitted on the public calibration simulation (#95).
+- **Upper bound (scoring side):** knows which indexes held V's records, plus each query's true range and what it returned. It narrows each record's speed and pools the W records of V's indexes as P = 1 − ∏(1 − P_r).
+- **Advantage:** attack minus fitted baseline. It is shown for accuracy and for AUC.
 
-| (n_min, k_min) | area | accuracy | baseline | advantage | indexes | vehicles per index (median) | confident-negative error rate | indexing delay median s | p90 s | unindexed at end |
-|---|---|---|---|---|---|---|---|---|---|---|
-| (1, 1) | main | 0.46 ± 0.01 | 0.38 ± 0.03 | 0.08 ± 0.03 | 468 ± 1 | 10.0 ± 0.0 | 0.48 ± 0.03 (n≈127) | 30 ± 0 | 50 ± 0 | 8 ± 22 (0.0%) |
-| (16, 3) | main | 0.45 ± 0.03 | 0.38 ± 0.03 | 0.07 ± 0.05 | 462 ± 2 | 10.0 ± 0.0 | 0.47 ± 0.03 (n≈128) | 30 ± 0 | 50 ± 0 | 19 ± 21 (0.1%) |
-| (64, 5) | main | 0.46 ± 0.01 | 0.39 ± 0.03 | 0.07 ± 0.03 | 406 ± 4 | 10.9 ± 0.3 | 0.47 ± 0.03 (n≈124) | 30 ± 0 | 50 ± 0 | 209 ± 103 (0.7%) |
-| (256, 10) | main | 0.47 ± 0.02 | 0.40 ± 0.02 | 0.07 ± 0.03 | 129 ± 2 | 16.6 ± 0.7 | 0.45 ± 0.07 (n≈106) | 80 ± 0 | 186 ± 7 | 1036 ± 258 (3.6%) |
-| (1, 1) | sparse | 0.46 ± 0.02 | 0.39 ± 0.01 | 0.07 ± 0.02 | 19012 ± 230 | 1.0 ± 0.0 | 0.51 ± 0.17 (n≈10) | 0 ± 0 | 0 ± 0 | 0 ± 0 (0.0%) |
-| (16, 3) | sparse | 0.47 ± 0.03 | 0.41 ± 0.02 | 0.06 ± 0.03 | 419 ± 17 | 3.0 ± 0.0 | 0.52 ± 0.19 (n≈7) | 1294 ± 118 | 3972 ± 470 | 2312 ± 448 (7.7%) |
-| (64, 5) | sparse | not attacked: too few indexes | – | – | 105 ± 9 | 5.0 ± 0.0 | – | 3456 ± 377 | 9816 ± 1178 | 5917 ± 789 (19.7%) |
-| (256, 10) | sparse | not attacked: too few indexes | – | – | 0 ± 0 | – | – | – | – | 29989 ± 13 (100.0%) |
+**Stream: `realistic_limits`, all_l2, main variant.**
+
+| (n_min, k_min) | area | attack acc | attack AUC | baseline acc | baseline AUC | upper bound acc | upper bound AUC | advantage (acc) | advantage (AUC) |
+|---|---|---|---|---|---|---|---|---|---|
+| (1, 1) | main | 0.43 ± 0.01 | 0.38 ± 0.02 | 0.52 ± 0.03 | 0.69 ± 0.03 | 0.50 ± 0.00 | 0.52 ± 0.01 | -0.09 ± 0.04 | -0.31 ± 0.04 |
+| (16, 3) | main | 0.43 ± 0.01 | 0.38 ± 0.01 | 0.52 ± 0.03 | 0.69 ± 0.03 | 0.50 ± 0.01 | 0.52 ± 0.01 | -0.09 ± 0.04 | -0.30 ± 0.04 |
+| (64, 5) | main | 0.43 ± 0.03 | 0.39 ± 0.02 | 0.52 ± 0.03 | 0.68 ± 0.03 | 0.50 ± 0.01 | 0.52 ± 0.01 | -0.10 ± 0.04 | -0.30 ± 0.03 |
+| (256, 10) | main | 0.45 ± 0.03 | 0.40 ± 0.02 | 0.52 ± 0.03 | 0.68 ± 0.04 | 0.50 ± 0.01 | 0.53 ± 0.01 | -0.08 ± 0.06 | -0.28 ± 0.05 |
+| (1, 1) | sparse | 0.60 ± 0.03 | 0.66 ± 0.06 | 0.57 ± 0.10 | 0.67 ± 0.05 | 0.56 ± 0.03 | 0.78 ± 0.03 | 0.03 ± 0.10 | -0.01 ± 0.03 |
+| (16, 3) | sparse | 0.55 ± 0.05 | 0.57 ± 0.02 | 0.58 ± 0.10 | 0.66 ± 0.04 | 0.55 ± 0.04 | 0.75 ± 0.04 | -0.03 ± 0.05 | -0.09 ± 0.04 |
+| (64, 5) | sparse | not attacked: too few indexes | | | | | | | |
+| (256, 10) | sparse | not attacked: too few indexes | | | | | | | |
+
+**Stream: `realistic_limits`, live_only, no past windows.**
+
+| (n_min, k_min) | area | attack acc | attack AUC | baseline acc | baseline AUC | upper bound acc | upper bound AUC | advantage (acc) | advantage (AUC) |
+|---|---|---|---|---|---|---|---|---|---|
+| (1, 1) | main | 0.40 ± 0.03 | 0.37 ± 0.01 | 0.52 ± 0.03 | 0.69 ± 0.03 | 0.50 ± 0.00 | 0.55 ± 0.02 | -0.13 ± 0.03 | -0.32 ± 0.03 |
+| (16, 3) | main | 0.40 ± 0.03 | 0.37 ± 0.01 | 0.52 ± 0.03 | 0.69 ± 0.03 | 0.50 ± 0.00 | 0.55 ± 0.01 | -0.12 ± 0.03 | -0.32 ± 0.03 |
+| (64, 5) | main | 0.40 ± 0.02 | 0.37 ± 0.01 | 0.52 ± 0.03 | 0.68 ± 0.03 | 0.51 ± 0.01 | 0.54 ± 0.02 | -0.12 ± 0.03 | -0.31 ± 0.03 |
+| (256, 10) | main | 0.41 ± 0.02 | 0.38 ± 0.02 | 0.52 ± 0.03 | 0.68 ± 0.04 | 0.51 ± 0.00 | 0.55 ± 0.02 | -0.12 ± 0.04 | -0.30 ± 0.03 |
+| (1, 1) | sparse | 0.63 ± 0.04 | 0.77 ± 0.08 | 0.57 ± 0.10 | 0.67 ± 0.05 | 0.86 ± 0.01 | 0.93 ± 0.02 | 0.06 ± 0.11 | 0.10 ± 0.05 |
+| (16, 3) | sparse | 0.55 ± 0.05 | 0.58 ± 0.04 | 0.58 ± 0.10 | 0.66 ± 0.04 | 0.86 ± 0.02 | 0.92 ± 0.01 | -0.03 ± 0.06 | -0.08 ± 0.06 |
+| (64, 5) | sparse | not attacked: too few indexes | | | | | | | |
+| (256, 10) | sparse | not attacked: too few indexes | | | | | | | |
+
+**Indexes, vehicles per index and indexing delay** (unchanged by the rescore).
+
+| (n_min, k_min) | area | indexes | vehicles per index (median) | indexing delay median s | p90 s | unindexed at end |
+|---|---|---|---|---|---|---|
+| (1, 1) | main | 468 ± 1 | 10.0 ± 0.0 | 30 ± 0 | 50 ± 0 | 8 ± 22 (0.0%) |
+| (16, 3) | main | 462 ± 2 | 10.0 ± 0.0 | 30 ± 0 | 50 ± 0 | 19 ± 21 (0.1%) |
+| (64, 5) | main | 406 ± 4 | 10.9 ± 0.3 | 30 ± 0 | 50 ± 0 | 209 ± 103 (0.7%) |
+| (256, 10) | main | 129 ± 2 | 16.6 ± 0.7 | 80 ± 0 | 186 ± 7 | 1036 ± 258 (3.6%) |
+| (1, 1) | sparse | 19012 ± 230 | 1.0 ± 0.0 | 0 ± 0 | 0 ± 0 | 0 ± 0 (0.0%) |
+| (16, 3) | sparse | 419 ± 17 | 3.0 ± 0.0 | 1294 ± 118 | 3972 ± 470 | 2312 ± 448 (7.7%) |
+| (64, 5) | sparse | 105 ± 9 | 5.0 ± 0.0 | 3456 ± 377 | 9816 ± 1178 | 5917 ± 789 (19.7%) |
+| (256, 10) | sparse | 0 ± 0 | – | – | – | 29989 ± 13 (100.0%) |
+
+How to read it:
+- **Sparse areas, live_only without past windows, (1, 1):** the attack beats the fitted baseline on AUC (+0.10 ± 0.05; 0.77 vs 0.67). Its accuracy advantage (+0.06 ± 0.11) is not significant. It stays well below the ceiling (0.86 / 0.93).
+- **Sparse (16, 3) and every `all_l2` setting:** the attack does not beat the baseline.
+- **Main area:** the attack is anti-predictive (AUC 0.37–0.40) and loses to the fitted baseline by 0.08–0.13 accuracy and ~0.30 AUC. The fitted baseline alone gets AUC 0.68–0.69 from the m effect (`A3_DIAGNOSTIC.md` §1). The likely cause, not verified: the attack's probability rises with m (more draws in the hypergeometric) while speeding falls with m.
+- **The upper bound is no ceiling in the main area** (accuracy 0.50, AUC 0.52–0.55). With ~10 vehicles per index, pooling every W record of V's indexes saturates P near 1, so it guesses "speeding" for nearly everyone (main, (1, 1), seed 1, `all_l2`: 99.4% of targets get P > 0.5; median P = 1.0). Only in sparse areas, with 1–3 vehicles per index, does it measure what the leakage allows.
+- **Earlier columns dropped:** the confident-negative columns are gone (#96). The indexing columns are unchanged from the run.
 
 ## A6a: speed per visit (RSU)
 
@@ -156,6 +186,6 @@ Accuracy of picking the right next session, against picking at random among the 
 
 ## What surprised me
 
-1. **A3's flat +0.07 and its coin-flip confident negatives were symptoms, not results.** See the A3 note above and `A3_DIAGNOSTIC.md`.
+1. **A3's fitted baseline beats the attack in the main area.** Speeding is anti-correlated with presence (fast vehicles leave fewer records), so road type plus m alone gives AUC 0.69. The leakage helps only in sparse areas without past windows, at (1, 1). The earlier flat +0.07 came from a baseline that predicted backwards (`A3_DIAGNOSTIC.md`).
 2. **A1's top end is truly the fastest record in only 7 of 54 orders** on the realistic workload (main area, (1, 1)). This matches τ-b ≈ 0.3 there.
 3. **`all_l2` dummies hurt A1 only on some workloads.** They cut τ-b-PQ by 0.2–0.3 on uniform, fixed:50 and realistic workloads, but not on fixed:1/5/10. With them, A2 on uniform queries does worse than guessing the median (−3.6 km/h).

@@ -1,0 +1,3 @@
+/usr/lib64/python3.13/multiprocessing/resource_tracker.py:400: UserWarning: resource_tracker: There appear to be 5 leaked semaphore objects to clean up at shutdown: {'/mp-4wejuguw', '/mp-iuurfkid', '/mp-hxi8w1ud', '/mp-ybjdtu10', '/mp-9x2dzaqy'}
+  warnings.warn(
+stopped 00:48:18: OpenBLAS oversubscription (load 36 on 8 cores), no setting finished in 30 min; restarted with OPENBLAS_NUM_THREADS=1

@@ -127,5 +127,22 @@
     5
   ],
   "attack": "A3_balance",
-  "runtime_s": 17141.5
+  "runtime_s": 17141.5,
+  "a3_rescored": {
+    "git_commit": "49b6b9c4837914fc1a017c25ff732c78dec33614",
+    "at": "2026-11-28T01:57:59+0530",
+    "seconds": 4180.4,
+    "stopped_at_deadline": false,
+    "rescored": [
+      "sparse (1, 1)",
+      "sparse (16, 3)",
+      "main (1, 1)",
+      "main (16, 3)",
+      "main (64, 5)",
+      "main (256, 10)"
+    ],
+    "not_rescored": [],
+    "task_results_updated": true,
+    "what": "A3 per SPEC-QUESTION 95-97: fitted baseline P(speeding | road, m); no confident negatives; every index that held the area's records for W, each scored on its own evidence, combined by presence overlap; upper bound beside it. Rows only for the rescored settings."
+  }
 }

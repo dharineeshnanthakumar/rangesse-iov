@@ -13,7 +13,8 @@
 - **Test suite:** `test_batching.py::test_parallel_builds[4]` failed once in the full suite under load (1030 passed, 1 failed). Rerun alone it passes (`tests/test_batching.py`: 39 passed, 2026-11-28), so that failure is noted as load-dependent.
 
 **Consistency check** (`python -m rangesse.attacks.consistency`; this replaces the lost exit code): **PASS**.
-- Checked before the rescoring (`consistency_as_run.json`) and after it (`consistency.json`).
+- Checked before the rescoring (`consistency_as_run.json`), after the A1/A2 common final checkpoint, and again on 2026-11-28 after the A3 rescore (`consistency.json`, this run): all seven checks pass.
+- After the A3 rescore, the A3 CSVs and summaries equal the rescored task results: 1620 A3 rows and 540 A3_balance rows.
 - All 23 planned tasks have results under their keys at `fab8a09`.
 - Every (attack, setting, seed) row is present.
 - The CSVs and summaries equal the task results.

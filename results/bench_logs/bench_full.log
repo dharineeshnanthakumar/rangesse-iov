@@ -1,0 +1,189 @@
+work dir results/tmp on btrfs
+E1 (full)
+  E1 n=1024: 1121.1 I2 bytes per tuple
+  E1 n=2048: 1239.1 I2 bytes per tuple
+  E1 n=4096: 1357.0 I2 bytes per tuple
+  E1 n=8192: 1475.0 I2 bytes per tuple
+  E1 n=16384: 1593.0 I2 bytes per tuple
+  E1 n=32768: 1711.0 I2 bytes per tuple
+  E1 n=65536: 1829.0 I2 bytes per tuple
+  E1 n=131072: 1947.0 I2 bytes per tuple
+  E1 n=262144: 2065.0 I2 bytes per tuple
+  E1 n=524288: 2183.0 I2 bytes per tuple
+  E1 n=1048576: 2301.0 I2 bytes per tuple
+E2 (full)
+    E2 build n=256: median 85.388 ms
+    E2 build n=512: median 148.05 ms
+    E2 build n=1024: median 322.247 ms
+    E2 build n=2048: median 804.18 ms
+    E2 build n=4096: median 1976.247 ms
+    E2 build n=8192: median 4402.34 ms
+    E2 build n=16384: median 10014.373 ms
+    E2 build n=32768: median 21857.529 ms
+    E2 build n=65536: median 86573.65 ms
+    E2 merge level 0: median 4339.323 ms
+    E2 merge level 1: median 9886.348 ms
+    E2 merge level 2: median 22412.578 ms
+    E2 merge level 3: median 68349.639 ms
+    E2 ingest: 1938.3 us per record
+E3 (full)
+  E3 sqlite local k=2 all: 59.584 ms
+  E3 sqlite local k=2 scoped: 30.755 ms
+  E3 http remote k=2 scoped: 46.979 ms
+  E3 http remote k=2 all: 92.822 ms
+  E3 sqlite remote k=1 scoped: 66.559 ms
+  E3 sqlite remote k=1 all: 64.806 ms
+  E3 http local n=65536 R=10: 348.119 ms
+  E3 http local n=65536 R=20: 483.324 ms
+  E3 http local n=65536 R=50: 958.232 ms
+  E3 http local n=65536 R=5: 180.029 ms
+  E3 http local n=65536 R=1: 31.974 ms
+  E3 http local n=16384 R=10: 82.606 ms
+  E3 http remote n=1024 R=10: 8.692 ms
+  E3 sqlite local k=4 all: 57.244 ms
+  E3 sqlite local k=4 scoped: 15.263 ms
+  E3 http remote k=16 all: 135.269 ms
+  E3 http remote k=16 scoped: 9.751 ms
+  E3 http local k=8 all: 99.773 ms
+  E3 http local k=8 scoped: 15.856 ms
+  E3 http local n=4096 R=10: 22.899 ms
+  E3 sqlite local n=65536 R=50: 788.342 ms
+  E3 sqlite local n=65536 R=1: 22.948 ms
+  E3 sqlite local n=65536 R=5: 133.555 ms
+  E3 sqlite local n=65536 R=10: 276.947 ms
+  E3 sqlite local n=65536 R=20: 397.574 ms
+  E3 sqlite local n=16384 R=10: 62.109 ms
+  E3 http local n=1024 R=10: 6.309 ms
+  E3 sqlite local n=4096 R=10: 14.986 ms
+  E3 http remote n=16384 R=10: 82.299 ms
+  E3 sqlite local n=1024 R=10: 2.686 ms
+  E3 sqlite local k=16 scoped: 4.587 ms
+  E3 sqlite local k=16 all: 57.833 ms
+  E3 sqlite local k=8 all: 61.931 ms
+  E3 sqlite local k=8 scoped: 9.699 ms
+  E3 sqlite remote k=16 scoped: 4.792 ms
+  E3 sqlite remote k=16 all: 68.156 ms
+  E3 sqlite remote k=4 all: 58.785 ms
+  E3 sqlite remote k=4 scoped: 15.713 ms
+  E3 http local k=1 scoped: 81.108 ms
+  E3 http local k=1 all: 81.437 ms
+  E3 sqlite remote k=2 all: 57.864 ms
+  E3 sqlite remote k=2 scoped: 31.165 ms
+  E3 sqlite remote n=65536 R=50: 785.936 ms
+  E3 sqlite remote n=65536 R=10: 278.249 ms
+  E3 sqlite remote n=65536 R=20: 395.925 ms
+  E3 sqlite remote n=65536 R=5: 131.655 ms
+  E3 sqlite remote n=65536 R=1: 22.984 ms
+  E3 http remote n=4096 R=10: 23.838 ms
+  E3 http local k=2 all: 80.092 ms
+  E3 http local k=2 scoped: 44.418 ms
+  E3 sqlite remote n=4096 R=10: 15.328 ms
+  E3 sqlite remote n=1024 R=10: 2.966 ms
+  E3 sqlite local k=1 all: 62.161 ms
+  E3 sqlite local k=1 scoped: 61.534 ms
+  E3 http remote k=8 scoped: 17.991 ms
+  E3 http remote k=8 all: 116.129 ms
+  E3 http local k=4 scoped: 23.358 ms
+  E3 http local k=4 all: 77.424 ms
+  E3 sqlite remote k=8 scoped: 10.256 ms
+  E3 sqlite remote k=8 all: 62.715 ms
+  E3 http local k=16 scoped: 9.429 ms
+  E3 http local k=16 all: 103.475 ms
+  E3 http remote k=4 all: 89.254 ms
+  E3 http remote k=4 scoped: 26.985 ms
+  E3 sqlite remote n=16384 R=10: 62.989 ms
+  E3 http remote n=65536 R=10: 341.471 ms
+  E3 http remote n=65536 R=1: 34.21 ms
+  E3 http remote n=65536 R=20: 493.348 ms
+  E3 http remote n=65536 R=50: 976.752 ms
+  E3 http remote n=65536 R=5: 170.692 ms
+  E3 http remote k=1 all: 82.622 ms
+  E3 http remote k=1 scoped: 82.918 ms
+E4 (full)
+  E4 skew=0.0 all_l2: done
+  E4 skew=0.0 live_only: done
+  E4 skew=0.25 all_l2: done
+  E4 skew=0.25 live_only: done
+  E4 skew=0.5 all_l2: done
+  E4 skew=0.5 live_only: done
+  E4 skew=0.75 all_l2: done
+  E4 skew=0.75 live_only: done
+  E4 skew=0.9 all_l2: done
+  E4 skew=0.9 live_only: done
+E5 (full)
+  E5 Delta=10s: 6 indexes, 287.778 ms per query
+  E5 Delta=30s: 6 indexes, 331.947 ms per query
+  E5 Delta=60s: 6 indexes, 319.776 ms per query
+  E5 Delta=120s: 6 indexes, 336.12 ms per query
+  E5 Delta=300s: 3 indexes, 329.316 ms per query
+    E5 rekey=False: median 61312.08 ms
+    E5 rekey=True: median 87070.216 ms
+E6 (full)
+    E6 T=1: median age 2.0 s with RSU reads, 2.0 s without
+    E6 T=2: median age 2.0 s with RSU reads, 2.0 s without
+    E6 T=5: median age 2.0 s with RSU reads, 4.0 s without
+    E6 T=10: median age 2.0 s with RSU reads, 6.0 s without
+    E6 T=20: median age 2.0 s with RSU reads, 12.0 s without
+    E6 T=40: median age 2.0 s with RSU reads, 23.0 s without
+E7 (full)
+    E7: 21600 records on a 6x6 grid, 153 indexes
+    E7 baseline: 4 indexes in one partition
+    E7 r=100 past location: median 2.918 ms, 55.7 payloads, 36.9 true results
+    E7 r=100 past direct_ingest: median 12.24 ms, 1439.0 payloads, 36.9 true results
+    E7 r=100 present location: median 2.936 ms, 55.7 payloads, 37.1 true results
+    E7 r=100 present direct_ingest: median 11.643 ms, 1439.0 payloads, 37.1 true results
+    E7 r=250 past location: median 4.033 ms, 150.2 payloads, 97.7 true results
+    E7 r=250 past direct_ingest: median 14.193 ms, 1439.0 payloads, 97.7 true results
+    E7 r=250 present location: median 4.472 ms, 150.2 payloads, 98.7 true results
+    E7 r=250 present direct_ingest: median 12.302 ms, 1439.0 payloads, 98.7 true results
+    E7 r=500 past location: median 5.691 ms, 248.6 payloads, 155.3 true results
+    E7 r=500 past direct_ingest: median 11.813 ms, 1439.0 payloads, 155.3 true results
+    E7 r=500 present location: median 6.683 ms, 248.6 payloads, 157.7 true results
+    E7 r=500 present direct_ingest: median 12.57 ms, 1439.0 payloads, 157.7 true results
+    E7 r=1000 past location: median 11.037 ms, 549.9 payloads, 330.4 true results
+    E7 r=1000 past direct_ingest: median 11.924 ms, 1439.0 payloads, 330.4 true results
+    E7 r=1000 present location: median 11.247 ms, 549.9 payloads, 335.6 true results
+    E7 r=1000 present direct_ingest: median 12.79 ms, 1439.0 payloads, 335.6 true results
+    E7 r=1500 past location: median 18.357 ms, 917.0 payloads, 554.0 true results
+    E7 r=1500 past direct_ingest: median 11.354 ms, 1439.0 payloads, 554.0 true results
+    E7 r=1500 present location: median 19.517 ms, 917.0 payloads, 562.9 true results
+    E7 r=1500 present direct_ingest: median 13.383 ms, 1439.0 payloads, 562.9 true results
+    E7 r=2000 past location: median 20.472 ms, 1448.3 payloads, 871.3 true results
+    E7 r=2000 past direct_ingest: median 12.398 ms, 1439.0 payloads, 871.3 true results
+    E7 r=2000 present location: median 22.226 ms, 1448.3 payloads, 885.7 true results
+    E7 r=2000 present direct_ingest: median 13.251 ms, 1439.0 payloads, 885.7 true results
+E8 (full)
+    E8: sealing 32768 envelopes for 8 regions
+    E8 workers=1: 1320 records/s (ingest 11.2 s, build 13.6 s)
+    E8 workers=2: 1357 records/s (ingest 11.3 s, build 12.9 s)
+    E8 workers=4: 1289 records/s (ingest 11.3 s, build 14.1 s)
+    E8 workers=8: 1353 records/s (ingest 11.2 s, build 13.0 s)
+    E8 phase1: 1382 records/s
+    E8 phase2 (E2 ingest_total): 858 records/s, 1165.5 us per record
+    E8 phase1 (E2 ingest_total): 927 records/s, 1078.3 us per record
+done in 149.2 min; results in results/
+	Command being timed: ".venv/bin/python -m rangesse.eval.bench --full"
+	User time (seconds): 6200.28
+	System time (seconds): 2008.19
+	Percent of CPU this job got: 91%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 2:29:11
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 3889184
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 26254644
+	Voluntary context switches: 4928907
+	Involuntary context switches: 148764
+	Swaps: 0
+	File system inputs: 192
+	File system outputs: 909441648
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+bench exit 0
+2026-11-28 00:07:59

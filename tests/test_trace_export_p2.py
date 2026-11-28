@@ -171,3 +171,97 @@ def test_uploads_and_merges_stay_outside_query_segments(export: Path) -> None:
     assert in_trace > 0 and in_events == in_trace
     queried = sum(len(q["searches"]) for q in view["queries"])
     assert queried == sum(1 for r in trace if r["call"] == "search")
+
+
+@pytest.fixture(scope="module")
+def merged_export(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A run with many merges (s = 2, small batches), so some indexes are built and merged
+    away within one simulation step."""
+    out = tmp_path_factory.mktemp("p2merged")
+    cfg = Config(n_min=4, k_min=2, b_max=16, s=2, delta_s=20.0)
+    trace_export.run_phase2(out, cfg, SimSettings(rows=2, cols=2, vehicles=8, seed=4), 400.0, 30, 4)
+    return out
+
+
+def test_ground_truth_lists_each_index_rids(merged_export: Path) -> None:
+    """SPEC-QUESTION 69: every index the cloud saw, including one built and merged within a
+    single simulation step, is in the ground truth with the rids it holds; every rid a query
+    fetched belongs to one of the indexes that query searched."""
+    truth = load(merged_export / "ground_truth" / "ground_truth.json")
+    view = load(merged_export / "adversary" / "cloud" / "adversary_view.json")
+    rids_of = {i["index_id"]: set(i["rids"]) for i in truth["indexes"]}
+    uploaded = {e["index_id"] for e in view["events"] if e["call"] == "put_dict"}
+    assert uploaded and uploaded == set(rids_of)
+    transient = [i for i in truth["indexes"] if i["gone"] == i["first_seen"]]
+    assert transient  # built and merged within one step: only the commit-time capture sees it
+    for entry in truth["indexes"]:
+        assert len(entry["rids"]) == entry["n"]  # no deletes in this run: n is all INS
+    fetched = 0
+    for q in view["queries"]:
+        owned = set().union(*(rids_of[i] for i in q["index_ids"])) if q["index_ids"] else set()
+        assert set(q["fetched_rids"]) <= owned
+        fetched += len(q["fetched_rids"])
+    assert fetched > 0
+
+
+def test_phase2_export_with_a_workload(tmp_path: Path) -> None:
+    """SPEC-QUESTION 68: the workload sets every query's speed range; its name is in the ground
+    truth only."""
+    from rangesse.eval import workloads
+
+    w = workloads.fixed_width(10, 12, seed=5)
+    cfg = Config(n_min=8, k_min=3, b_max=64)
+    trace_export.run_phase2(tmp_path, cfg, SimSettings(vehicles=6, seed=2), 200.0, 0, 3, w)
+    truth = load(tmp_path / "ground_truth" / "ground_truth.json")
+    assert [(q["lo"], q["hi"]) for q in truth["queries"]] == [(q.lo, q.hi) for q in w.queries]
+    assert truth["workload"]["name"] == "fixed_width_10" and truth["run"]["workload"] == w.name
+    for path in (tmp_path / "adversary").rglob("*"):
+        if path.is_file():
+            assert "fixed_width" not in path.read_text(), path
+
+
+def _old_inside(t: float, spans: list[tuple[float, float]]) -> bool:
+    """The export's span test before it was built once (kept here as the reference)."""
+    import bisect
+
+    i = bisect.bisect_right([s for s, _ in spans], t) - 1
+    return i >= 0 and t <= spans[i][1]
+
+
+def test_spans_built_once_match_the_old_test() -> None:
+    """Spans.inside gives exactly what the old per-call version gave, so the export filters the
+    same trace records (identical output)."""
+    import random
+
+    rng = random.Random(7)
+    for _ in range(200):
+        starts = sorted(rng.uniform(0, 100) for _ in range(rng.randrange(0, 30)))
+        # disjoint segments, as queries make them, and some overlapping or zero-length ones
+        spans = sorted((s, s + rng.choice([0.0, 0.001, rng.uniform(0, 5)])) for s in starts)
+        times = [rng.uniform(-5, 110) for _ in range(100)]
+        times += [s for s, _ in spans] + [e for _, e in spans] + [e + 1e-9 for _, e in spans]
+        built = trace_export.Spans(spans)
+        assert [built.inside(t) for t in times] == [_old_inside(t, spans) for t in times]
+    records = [{"time": float(t)} for t in range(50)]
+    spans = [(3.0, 3.0), (10.0, 12.5), (40.0, 49.0)]
+    built = trace_export.Spans(spans)
+    assert [r for r in records if not built.inside(r["time"])] == [
+        r for r in records if not _old_inside(r["time"], spans)
+    ]
+
+
+def test_scratch_on_tmpfs_and_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[Path] = []
+    original = trace_export.scratch_dir
+
+    def spy() -> Path:
+        made.append(original())
+        return made[-1]
+
+    monkeypatch.setattr(trace_export, "scratch_dir", spy)
+    cfg = Config(n_min=4, k_min=2, b_max=32)
+    trace_export.run_phase2(tmp_path, cfg, SimSettings(rows=2, cols=2, vehicles=4), 60.0, 3, 1)
+    assert len(made) == 1 and not made[0].exists()  # removed after the export
+    if Path("/dev/shm").is_dir():
+        assert made[0].parent == Path("/dev/shm")
+    assert (tmp_path / "ground_truth" / "ground_truth.json").exists()

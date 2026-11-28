@@ -415,3 +415,370 @@ needs a decision: change the code, or change the spec. Ordered by how much they 
   in region order. It draws every index_id and, in seeded test mode only, a child seed per build, in
   region order, so 1 and n workers give the same bytes (test). Without a seed, workers use the OS CSPRNG.
   (`rangesse/pcs/core.py` `_build_regions`, `rangesse/index.py` `run_build_job`)
+
+## Attack evaluation (spec `docs/ATTACKS.md` v0.1; "A §x")
+
+68. **[Resolved]** **The Phase 2 export has none of the A §8 query workloads.** `run_phase2` drew each query's
+    range as two uniform random integers, and its radius and t2 at random. *Resolution:* the export takes a
+    workload (uniform, fixed width R, realistic, from `rangesse/eval/workloads.py`) and a query count. The
+    workload label goes only into the run metadata and the ground truth, never into an adversary view.
+    (`rangesse/eval/trace_export.py`)
+69. **[Resolved]** **Ground truth has no rid-to-index map.** Scoring ownership (A §3 step 1), the true order of
+    an index, and A3's target sampler all need it. *Resolution:* ground truth lists each index's rids
+    (`indexes[].rids`). Scoring only; nothing changes in the adversary views. (`rangesse/eval/trace_export.py`)
+70. **[Resolved]** **A3's stated decision rule gives no advantage by construction (A §5).** Quantile matching
+    gives every index the prior's distribution over its ranks, so the estimated speeding share is always
+    the prior rate. *Resolution (rule replaced):* if a query the attacker identifies as a speeding query
+    (one at the high end of the recovered order) touched V's index and returned an empty response,
+    P = 0. Otherwise, estimate c, the speeding count in the index, from the high-end-anchored fetched sets;
+    let m = V's expected records in W (presence duration / the public report interval); then
+    P = 1 - C(n - c, m) / C(n, m). Guess "speeding" if P > 0.5, and report P as the score.
+71. **[Resolved]** **A3's area and window are undefined.** *Resolution:* the area is one RSU region; W is 5
+    minutes containing V's visit.
+72. **[Resolved]** **A6a's 2 x radius path does not fit the simulation.** Vehicles submit to the nearest RSU in
+    coverage, so an interior RSU sees submissions over about 500 m, not 600 m; and a session keeps polling
+    for acks until it leaves coverage. *Resolution:* neighbouring RSU positions are granted as recorded prior
+    knowledge, and ack requests, part of the RSU's own view, are used. The main A6a result uses the
+    serving-zone chord plus ack-request presence; the 600 m formula is reported as a "naive" variant.
+73. **[Resolved]** **Default route (A §8 says scoped; the config default is all).** *Resolution:* route = all is
+    the main setting; scoped is an A1-only variant.
+74. **[Resolved]** **"Up to reflection" for a PQ-tree.** Q-nodes reverse independently. *Resolution:* the main
+    tau-b uses the tree's frontier with the better global reflection; resolution counts the pairs whose
+    lowest common ancestor is a Q-node; tau-b over those pairs, with each Q-node oriented by ground truth,
+    is reported as an oracle upper bound.
+75. **[Resolved]** **A3's grid is too large.** *Resolution:* workloads realistic, uniform and fixed width 10;
+    both fetch policies; each simulation is reused across workloads and fetch policies (40 simulations).
+76. **[Resolved]** **Ownership after a build pass.** A build pass uploads every region's payloads, then every
+    region's dictionaries, in the same order. *Resolution:* the attacker pairs them in order (the code is
+    public) and uses the I2 entry count (which fixes n >= the payload count) to skip tombstone-only builds.
+77. **[Resolved]** **Where the matched prior comes from.** *Resolution:* from an independent simulation with the
+    same settings and another seed, never from the attacked run's ground truth; the mismatched prior uses
+    another highway/urban mix and skew. The prior object holds a quantile table.
+78. **[Resolved]** **Query counts.** *Resolution:* one 10,000-query run per seed; A1 and A2 are scored on its
+    first 10, 30, ..., 10,000 queries.
+79. **[Resolved]** **Expected weak spots.** Only highway segments produce speeds >= 100, so speeding is rare and
+    A3 balances targets only where the data allows; report times are quantised to the 1 s simulation step
+    with a 5 s interval, so A6c's rhythm signal has 5 phases. *Resolution:* reported, not tuned away.
+80. **[Resolved]** **Where attack results are summarised.** *Resolution:* `bench --summarize` reads
+    `results/attacks/` for the SUMMARY.md sections, and the charts go into `rangesse/eval/report.py`.
+81. **[Resolved]** **Branch base.** *Resolution:* `report` merged into `main` after its tests passed; `attacks`
+    branches from `main`, with docs/ATTACKS.md and the SPEC.md re-export as its first, docs-only commit.
+82. **[Resolved]** **Which frontier of a PQ-tree is "the" order (A §3, A §4)?** A P-node's children are unordered, so
+    a frontier lays them out arbitrarily. The Booth-Lueker templates happen to append each new group of full
+    children at the end. With threshold queries the sets are nested at the high end, so that template order
+    puts the most-queried records last and gives a tau-b of about 0.2 that the tree itself does not encode.
+    *Reading for now:* a P-node's children are laid out by a key that carries no information (the smallest
+    random rid below each child), so the PQ-tree's tau-b reflects only what its Q-nodes fix. A2 uses this
+    frontier. Spectral seriation, which does use the nesting, is unaffected. (`rangesse/attacks/pqtree.py`
+    `frontier`)
+    *Resolution:* the neutral layout is used for A1's PQ-tree figures. A2 and A3 use a hybrid order: the
+    PQ-tree's constraints, with each P-node's children arranged by their spectral-seriation position (a
+    stated rule, never tuned on ground truth). A2 is reported with both the hybrid and the pure spectral
+    order.
+83. **[Resolved]** **live_only sets are not intervals when a query has a time window (A §3 step 2).** A §3 says that
+    under live_only each set is exactly the matching records, a contiguous run. The Phase 2 export gives half
+    its queries a window ending in the past, and live_only then fetches only the matches inside the window,
+    which is not contiguous in the speed order. In a trial (uniform ranges, 2,000 queries) about a fifth of the
+    live_only sets were dropped as contradictions. *Reading for now:* keep the export's windows, since they
+    are part of the realistic workload, and report the dropped-set count. The alternative is an export option
+    that leaves out past windows for A1 runs. (`rangesse/eval/trace_export.py` `run_phase2`)
+    *Resolution:* past windows stay in the main setting, with dropped-set counts reported. An A1 variant
+    labelled "no past windows" (a workload option only) gives an upper bound. Purge timing as read in
+    AT-M1 is accepted; the simulation makes no deletes, so deletion leakage is not evaluated, and the
+    results say so. Checkpoints keep counting the queries the cloud sees, and record the number of
+    queries asked at each.
+84. **[Resolved]** **How the hybrid order orients Q-nodes (A §4, #82).** The rule arranges each P-node's children by
+    their spectral position, but a Q-node's children are fixed only up to reversing that Q-node, and each
+    Q-node reverses on its own. *Reading for now:* the same stated rule orients each Q-node: it is reversed
+    when its first child's mean spectral position is after its last child's. Without this the hybrid order
+    would keep arbitrary Q-node orientations, which the spectral order already resolves.
+    (`rangesse/attacks/pqtree.py` `frontier`)
+    *Resolution:* accepted as read. Each Q-node is oriented by the same stated rule as the P-nodes; no
+    code change.
+85. **[Resolved]** **Where seriation places records no query fetched (A §3, A §4).** A spectral order (and so the
+    hybrid order) has no evidence about a record that no fetch set contains. Appending such records at one end,
+    as AT-M1 did, puts them at an extreme: after orientation they took the top ranks, so quantile matching
+    gave slow records (e.g. 2 km/h, below the lowest band of the realistic workload) the highest speed
+    estimates and the speeding classification scored zero. *Reading for now:* records with no evidence go
+    together, in an arbitrary (rid) order, in the middle of the order, the no-information position, where
+    quantile matching gives them median-like estimates. A stated rule, not tuned on ground truth.
+    (`rangesse/attacks/order.py` `spectral_order`)
+    *Resolution (refined):* a record no query fetched gets the prior median directly in A2, not an estimate
+    from a rank (the middle placement stays for A1's orders). A1 and A2 are scored over touched records,
+    those some query fetched, as the main figure, and over all records as a secondary one.
+    (`rangesse/attacks/values.py`, `rangesse/attacks/score.py`)
+86. **[Resolved]** **A2's estimator and orientation (A §4).** Plain quantile matching on a partly recovered order
+    spreads the prior's whole range over records whose ranks are uncertain, and the "more-touched end is the
+    high end" rule fails on the realistic workload, whose speed-limit bands cover the bulk of the records.
+    *Resolution:* the main estimator is interval-averaged quantile matching: each record's estimate is the
+    mean of the prior's quantiles over the ranks it may take, the span of its enclosing P-node block in the
+    hybrid order, or its single position where the tree fixes it. Plain quantile matching on the pure
+    spectral order is reported, and on the hybrid order as the "naive" variant. The main orientation rule
+    is workload fit: for each orientation, the expected touch count per record under the known workload
+    shape (granted as a per-speed touch profile, computed from a fresh draw of the workload's generator,
+    never the attacked run's queries) is compared with the observed touch counts by Spearman correlation,
+    and the better orientation is taken. "More touched = high end" stays as the naive rule; oracle agreement
+    is reported for both. (`rangesse/attacks/values.py`, `rangesse/attacks/pqtree.py` `spans`,
+    `rangesse/attacks/publicdata.py` `touch_profile`)
+87. **[Resolved]** **Speeding is too rare in the simulation for A3 (A §5) and A2's speeding metric.** About 0.5 to
+    1% of records are >= 100 km/h. *Resolution:* use a layout with enough highway rows that about 5 to 10%
+    of records are >= 100 km/h, stated in the metadata, picked from the speeding rate alone (never from
+    attack results); keep the current layout as a variant labelled "rare speeding". See #88.
+88. **[Resolved]** **No layout reaches 5 to 10% speeding records (#87).** Measured on the 3 x 3 grid, 30 vehicles,
+    1800 s, calibration seed 7001: one highway row 0.7%, two rows 1.4%, three (every row) 1.6% of records
+    >= 100 km/h. Reports are made every 5 s, so speeds are weighted by time: a jammed segment
+    (`segment_speed` puts a highway segment in congestion with probability 0.20 / 0.55 = 36%, at about
+    3 to 5 km/h since vehicles creep at MIN_MOVE_KMH) takes minutes and yields over a hundred reports, a
+    100 km/h segment three or four. Even an all-highway grid (rows and columns) would give about 3%.
+    Reaching 5 to 10% needs a change to the data, not the layout, for example a lower congestion weight on
+    highways or a speed generator parameter. *Reading for now:* nothing changed; A3 waits for a decision.
+    (`rangesse/datagen/speeds.py` `segment_speed`, `rangesse/sim/vehicles.py`)
+    *Resolution:* the generator is unchanged. Speeding means exceeding the posted limit of the vehicle's road
+    (50 km/h urban, 100 km/h highway); the realistic workload used by the attacks includes "speed >= limit"
+    threshold queries for both road types, recorded in the metadata. A3 targets are sampled stratified,
+    aiming at 50/50 with at least 200 positives per setting (longer runs or more vehicles), and the natural
+    speeding rate is reported. The "rare speeding" variant keeps >= 100 km/h. A new A3 area type "sparse"
+    (at most 2 vehicles present per region, Delta = 10 s); the distribution of distinct vehicles per index
+    is reported for every (n_min, k_min) and area type before attacking. "Certain negatives" are renamed
+    "confident negatives", with their error rate, and are also run without past windows. A6c runs are
+    sized for about 500 links per setting.
+
+89. **[Resolved]** **A3's mechanics, which A §5 leaves open (#70, #71).** *Readings for now:*
+    - **High end.** Each of V's indexes uses A1's hybrid order at the last query the cloud saw, oriented by
+      A2's workload-fit rule; a fetch set is anchored at the high end when it holds that order's top
+      record.
+    - **Speeding query.** A query is one when any of its fetch sets, in any index, is anchored.
+    - **Empty response.** The speeding query searched V's index and fetched nothing from it. In local I1
+      mode with all_l2 a searched index always returns its node's list, so this arises only under
+      live_only (or remote I1's random token).
+    - **c, n, m.** c is the largest anchored set of each of V's indexes, summed over them; n is their
+      records; m = round(presence / report interval), at least 1.
+    - **Which indexes.** The worst-case indexes are those alive at the last query the cloud saw that hold
+      some of the area's records for W. The evidence is those indexes' own fetch sets; sets on earlier
+      versions of the same records are not carried over.
+    - **Confidence.** Confident correct inferences are reported two ways: P >= 0.95 and truly speeding
+      (the harm figure), and either P >= 0.95 and speeding or P <= 0.05 and not.
+    - **Baseline.** 1 - (1 - p) ** m, with p the prior's speeding rate.
+
+    *Findings from a single trial (3 x 3 grid, rare-speeding layout, live_only, realistic):*
+    - At (1, 1) an index still pools many vehicles (about 480 records on average across V's indexes),
+      because Delta batching and merges mix them; the rule's effect cannot show as "single-vehicle
+      indexes" in this simulation.
+    - Under live_only with past windows, some certain negatives are wrong (30 of 305): a speeding query
+      whose window misses V's fast records fetches nothing from V's index. Accuracy came out below the
+      baseline. (`rangesse/attacks/vehicle.py`, `rangesse/attacks/sampler.py`)
+
+    *Resolution:* accepted as read; "certain negatives" renamed "confident negatives" (#88).
+90. **[Resolved]** **A6's estimator details (A §6, #72).** *Readings for now:*
+    - **Zone length.** On each road out of the RSU, the serving zone ends halfway to the nearest
+      neighbouring RSU along that road, capped at the coverage radius. A visit's length is the mean over
+      pairs of roads (about 500 m on this grid).
+    - **Main estimate.** Zone length / (last - first submission + one interval). It is capped by
+      (half the zone + coverage radius) / (first to last event of the session, ack requests included) when
+      that presence is longer.
+    - **Report interval.** Inferred by the RSU as the median gap between a session's consecutive
+      submissions, not granted.
+    - **Truth.** A visit's true speed is the mean reported speed of its envelopes. Jammed vehicles report
+      0 to 3 km/h but move at least MIN_MOVE_KMH = 3 km/h.
+    - **A6a baseline.** The baseline guesses the public speed prior's median, a statistic the RSU could
+      equally have; the prior is not given to the A6 attack itself.
+    - **A6c.** The handover window is 3 report intervals. Candidates are ranked by rhythm (phase of the
+      first submission against the ending session's last), then by gap. Accuracy counts only sessions
+      whose vehicle truly started a session at the second RSU within the window. (`rangesse/attacks/rsu.py`,
+      `rangesse/attacks/score.py`)
+    *Resolution:* accepted as read.
+91. **[Resolved]** **Per-road speeding in A3 (#88).** *Readings for now:*
+    - **Definition.** Speeding means a record's speed is over the posted limit of its road: speed > 50 on
+      an urban segment, speed > 100 on a highway one. The workload's threshold queries are "speed >= x".
+    - **Road type.** Ground truth gets each report's road type: the simulation's `Report` gains a `road`
+      field (harness code, not the scheme).
+    - **Workload.** The attacks' realistic workload, `realistic_limits`, has thresholds 50, 100, 110 and
+      120 (the original 100, 110 and 120 plus the urban limit), with the same speed-limit bands.
+    - **A3Prior.** `speeding_kmh` becomes the limit of the road V was first seen on in W. The new
+      `road_speeding_rate` is the public share of records over that road type's limit, from an independent
+      simulation, used by the baseline. The new `workload_thresholds` holds the workload's thresholds.
+    - **c.** The threshold queries give nested anchored sets, so the distinct anchored set sizes, largest
+      first, are matched to the thresholds, lowest first, and c is the size matched to V's limit (the last
+      size when there are fewer sizes than thresholds; the largest when the workload has none).
+    - **A2.** A2's speeding metric keeps A §4's ">= 100 km/h", since an A2 estimate has no road type.
+    *Resolution (spec v0.1.5):* accepted. The ground truth says a target was speeding when any of its records
+    in W is over its own road's limit (`sampler.py`, each record's own road), with the road type recorded per
+    report.
+92. **[Resolved]** **Reusing one simulation across workloads and fetch policies (#75).** *Reading for now:* the
+    Phase 2 export runs several query streams over one simulation. Every stream asks its queries at the same
+    instants and points, with its own ranges, fetch policy (a second PCS object over the same state and
+    store) and windows. Each stream is exported on its own, and its cloud and RSU views leave out every
+    other stream's query segments, so each view is what the cloud and RSUs would see had only that stream
+    been asked. (`rangesse/eval/trace_export.py` `Stream`, `run_phase2`)
+    *Update (#94):* queries no longer move the simulation clock. Each (PCS, stream) query gets its own
+    instant inside the simulation step, and the clock is then put back. Before, each stream's query
+    advanced the clock by 2 ms for good, so a run with more streams drifted.
+    *Resolution (spec v0.1.5):* accepted, with the update.
+93. **[Resolved]** **What "sparse" means in practice (#88).** With 2 vehicles in the whole simulation, k_min >= 3 can
+    never be met: no index is ever built, nothing reaches the cloud, and A3 falls back to its baseline (the
+    rule protects by withholding the data for ever). A sparse area must see different vehicles over time
+    while few are present at once. The simulation cannot cap occupancy per region. *Proposal:* a 6 x 6 grid
+    with 6 vehicles and Delta = 10 s. Measured over one hour: more than 2 vehicles present in 0.5% of
+    occupied region-seconds (never more than 3), and at (16, 3) indexes are built (median 3 vehicles per
+    index). The runs report this occupancy so the deviation from "at most 2" is visible.
+    *Resolution (spec v0.1.5):* accepted: 6 vehicles on a 6 x 6 grid, Delta = 10 s, runs of about 25,000 s,
+    the measured occupancy reported. Settings that build too few indexes there ((64, 5) and (256, 10)) are
+    reported with their indexing delays and not attacked (#94).
+94. **[Resolved]** **Faster attack runs and a leakage-only trace mode.** Proposed after the AT-M4 timing
+    pilot and accepted on 2026-11-27, with A1/A2 on 3 seeds.
+    - **Export.** The export's span lookup is built once. It was quadratic and took 82% of an A1/A2 run.
+    - **Scratch on tmpfs.** The simulation's SQLite files and raw traces go to tmpfs, which removes the
+      RSU and PCS fsync cost.
+    - **Trace cache.** Traces are cached under `results/attacks/traces/<key>/`, gzipped, with a
+      manifest. The key covers the scenario and the generating source code.
+    - **Shared A3 run.** One simulation per (area type, seed) feeds a PCS per (n_min, k_min). The PCS
+      instances must agree on every envelope's ack status, which is checked.
+    - **A6c reuse.** A6c's 60-vehicle fleet reads the A3 main run.
+    - **Process pool.** Four worker processes.
+    - **A1 time cap.** A per-index cap on A1's PQ-tree reductions (120 s). The capped indexes and the
+      cap are reported.
+    - **Intervals.** 95% intervals are Student t over seeds. 1.96 standard errors understates the
+      interval with 3 or 5 seeds.
+    - **A1/A2 checkpoints.** A1/A2 also score at 5k and 15k queries and at each stream's last visible
+      query.
+    - **Sparse areas.** Runs are 25,000 s. At (64, 5) and (256, 10) they are reported as "too few
+      indexes" and not attacked; their indexing delays and unindexed records are reported instead
+      (`A3_indexing`).
+
+    **Leakage-only mode, as implemented:**
+    - **Where the swap happens.** The stand-ins replace HPKE, Ed25519 and AES-GCM inside `crypto.py`.
+      They are not a codec passed to the call sites. Every caller is unchanged, so the scheme runs its
+      own code paths and makes the same random draws; only the primitives' insides change.
+    - **Sizes and failures.** A stand-in ciphertext is the plaintext plus a 16-byte BLAKE2b tag keyed
+      with its key, so sizes are the same. A wrong key, nonce or AD still fails to open. HPKE's
+      encapsulation is random, as in the real primitive.
+    - **What stays real.** HMAC, HKDF and SHA-256 stay real, so tokens and labels are the real ones.
+      The one-off validation of each vehicle's key at registration also stays real.
+    - **Where it is used.** Only `run_phase2(mode="leakage_only")` switches the stand-ins on. A test
+      checks that no other module does. `--full` uses this mode; every other path, `--quick` included,
+      uses the real primitives.
+
+    **Reproducibility changes (test mode, needed for exact comparisons):**
+    - **Seeded RSUs.** With an `rng_seed`, the RSUs are seeded. fetch_unsent shuffles are seeded by
+      (seed, RSU, simulated instant).
+    - **Arrival order.** The RSU lists held envelopes in arrival order, not digest order. It shuffles
+      every list it sends, so only the starting order changes, and that order no longer depends on
+      HPKE's random keys. This changes RSU code (`rangesse/rsu/state.py`, with a column added to old
+      state files).
+    - **One index at a time.** The export runs each query's index searches one at a time, so their
+      order in the trace is reproducible.
+
+    **Equivalence tests** (`tests/test_trace_equivalence.py`). Every field of every view, raw trace and
+    ground truth is compared, with opaque values (rids, index ids, tokens, labels, digests, sessions,
+    flush ids) up to one consistent renaming:
+    - leakage-only against real, for 3 seeds x 2 area types, in one run with four streams: both fetch
+      policies, no past windows, and two workloads;
+    - the shared run against four separate runs;
+    - two seeded runs of the same scenario against each other.
+
+    Further tests check that a leakage-only run makes no AES-GCM, HPKE or Ed25519 call, that the
+    stand-ins keep their failure cases, and that the comparison finds real differences.
+
+    **Mutation checks.** 20 mutants of the stand-ins, the mode switch, the fan-out check, the slots,
+    the RSU order, the sequential searches, the cache key, the skip rule, the indexing count, the A6c
+    reuse, the cap and the intervals. All are caught except two:
+    - **Stand-in HPKE encapsulation all zeros.** Equivalent: an envelope's copies still differ in
+      rsu_id and k_ack, so digests stay unique.
+    - **Fetch shuffle seeded without the instant.** Silent at first; now caught by an added test.
+
+    Mutating the shared code paths cannot be caught by the leakage/real comparison, because both modes
+    run them. That is the point of sharing them.
+    (`rangesse/crypto.py`, `rangesse/eval/trace_export.py`, `rangesse/sim/simulation.py`,
+    `rangesse/rsu/state.py`, `rangesse/rsu/node.py`, `rangesse/attacks/runner.py`,
+    `rangesse/attacks/cache.py`, `rangesse/attacks/order.py`)
+95. **[Resolved]** **A3's baseline predicts the wrong way round (A §5, #88, #91).** The baseline is
+    P = 1 - (1 - p)^m, with m = V's presence / report interval. It assumes that more records mean more
+    chances to speed. In the simulation it is the other way round: a fast vehicle crosses an area in
+    fewer reports.
+    - **Example** (main area, (1, 1), seed 1, urban roads): short visits (m < 23) are speeding in 138 of
+      236 cases; long ones in 60 of 175.
+    - **Effect:** the baseline scores 0.37–0.41 on targets that are 50% speeding, below the 0.5 of always
+      giving the same answer. The attack's hypergeometric score uses m the same way.
+    - **Options:**
+      - (a) a baseline that is constant per road type (guess the more common class);
+      - (b) one fitted on the public simulation, with P(speeding | road, m) taken from the calibration run;
+      - (c) leave as is, and report AUC as well as accuracy.
+    - *Reading for now:* none; A3 is withheld from RESULTS.md until decided (A3_DIAGNOSTIC.md).
+    (`rangesse/attacks/vehicle.py`, `rangesse/attacks/sampler.py`)
+    *Resolution:* (b), a fitted baseline. It is P(a visit speeds | its road type, its m bin), taken from
+    the public calibration simulation.
+    - **How the visits are formed:** one vehicle's run of reports at one RSU, cut into 300 s windows.
+      m = presence / report interval.
+    - **Bins:** `vehicle.M_BINS`, with each bin smoothed towards the road type's overall rate.
+    - **Reported:** accuracy and AUC for both the attack and the baseline.
+    - **New prior field:** `A3Prior.speeding_by_m`.
+    (`rangesse/attacks/publicdata.py` `speeding_by_m`, `rangesse/attacks/vehicle.py`)
+96. **[Resolved]** **Confident negatives don't fit the default I1 mode (A §5, #89).** The rule needs "a speeding
+    query searched V's index and fetched nothing from it". With `i1_mode = "local"`, the default, the
+    client reads each index's C array and does not search an index with no records in range
+    (`index.py` `query_index`), so the cloud never sees a search come back empty.
+    - **Without past windows:** the rule can never fire. There are 0 confident negatives in all 180
+      no-past-windows rows of the `--full` run, so the error rate is undefined, not 0.
+    - **With past windows:** it fires when the matches fell outside the query's time window, which the
+      attacker cannot see. About 47% of those confident negatives are wrong.
+    - **What the cloud does see:** a speeding query that did *not* search an index the query had to
+      cover. But the cloud would need to know the query's regions and the index's time span to use
+      that, and it sees neither.
+    - **Options:**
+      - (a) define confident negatives only for `i1_mode = "remote"`, which searches every index (with a
+        random token when nothing matches, SPEC-QUESTION 21);
+      - (b) drop them under local mode;
+      - (c) restate the rule as "not searched", with the knowledge it needs added to A3Prior.
+    (`rangesse/attacks/vehicle.py` `_Evidence`)
+    *Resolution:* (b), confident negatives are dropped.
+    - **Local I1 mode:** no search returns empty, so inference from an empty response doesn't apply.
+    - **Past windows:** the rule is unsound, because an empty fetch may come from the query's time
+      window, which the attacker cannot see.
+    - **What changes:** A3 makes no confident-negative call, and the scores have no
+      confident-negative columns.
+97. **[Resolved]** **Which indexes A3's worst case gives, and pooling over the area (A §5, #70, #71).** The
+    sampler gives the indexes that hold the area's W records *when the attacker decides*, at the last
+    query. By then those are large consolidated indexes. In sparse (1, 1), 1.2 indexes per target hold
+    about 505 records, against V's ~14. The query evidence on V's small level-0 index, gathered while it
+    existed, is never used. A3 then pools c and n over the whole area. Measured on cached traces (sparse
+    (1, 1), no past windows, seed 1; upper bounds over 5 seeds):
+
+    | attacker | accuracy | AUC |
+    |---|---|---|
+    | pipeline | 0.47 | 0.49 |
+    | with the true top-end records | 0.44 | 0.46 |
+    | with the true c (end indexes) | 0.50 | 0.53 |
+    | with the true c, indexes ever holding the area's W records (24 per target) | 0.57 | 0.65 |
+    | upper bound: knows V's indexes and each query's range and result | 0.86 | 0.93 |
+    | upper bound: knows V's records too | 0.92 | 0.98 |
+
+    So the leakage is there. The loss is in the index set and in pooling over the area, not in A1's
+    orientation (the true top-end records don't help).
+    - **Options:**
+      - (a) give the indexes that held the area's W records at any time up to the decision, and score
+        each index's own evidence rather than pooling;
+      - (b) also decide per index, using the index's creation time against V's presence (public to the
+        cloud);
+      - (c) keep the end-of-run reading and report the upper bound beside it.
+    (`rangesse/attacks/sampler.py` `sample_targets`, `rangesse/attacks/vehicle.py` `run_a3`)
+    *Resolution:* (a), plus presence overlap. The attacker uses only cloud-logged information and the
+    public prior. The upper bound is reported beside it as the ceiling.
+    - **Indexes given:** every index that held the area's records for W at any time up to the
+      decision, including those later consolidated.
+    - **Each index's own evidence:** n_i is the index's records whose upload the cloud logged within
+      [W start, W end + the public batching delay + two report intervals]. c_i is those of them that
+      a speeding query fetched. P_i is hypergeometric with m_i = min(m, n_i).
+    - **Combining:** weighted by n_i (presence overlap) over V's candidate indexes.
+    - **Upper bound:** knows V's indexes and each query's range and result (scoring side,
+      `sampler.upper_bound`).
+    - **Reading added in implementation: how a speeding query is classified.** A1's oriented order
+      gave the true high end in only 20% of indexes (sparse (1, 1)). So an index's high end is its
+      most fetched record, with ties broken by the oriented order. That record is truly the fastest
+      in 65%.
+    - **The rest of the classification:** a query is a speeding query for V's limit when it is
+      anchored at that end in most of the indexes of at least 5 records it fetched from, and its
+      median anchored-set rank reaches V's limit among the thresholds. The class applies to every
+      index the query fetched from, small ones included.
+    - **A1 support:** A1 keeps each index's final order (`run_a1(..., final_min_records)`) so that
+      consolidated indexes still have one.
+    (`rangesse/attacks/vehicle.py`, `rangesse/attacks/sampler.py`, `rangesse/attacks/order.py`)

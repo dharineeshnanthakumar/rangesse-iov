@@ -1,0 +1,54 @@
+{
+ "ok": true,
+ "checks": [
+  {
+   "check": "one run: every attack's JSON names the same run",
+   "ok": true,
+   "detail": "started 2026-11-27T10:40:06+0530, commit fab8a09, profile full, trace mode leakage_only",
+   "problems": [],
+   "problem_count": 0
+  },
+  {
+   "check": "task results: every planned task has its result under its key at the run's commit",
+   "ok": true,
+   "detail": "23 tasks planned, 23 results",
+   "problems": [],
+   "problem_count": 0
+  },
+  {
+   "check": "expected rows: every (attack, setting, seed) is there",
+   "ok": true,
+   "detail": "A1/A2 seeds [1, 2, 3], others [1, 2, 3, 4, 5]; A1 486, A1_ownership 60, A2 12096, A3 1620, A3_balance 540, A3_vehicles_per_index 40, A3_indexing 40, A6a 270, A6b 270, A6c 15",
+   "problems": [],
+   "problem_count": 0
+  },
+  {
+   "check": "CSVs and summaries match the task results",
+   "ok": true,
+   "detail": "",
+   "problems": [],
+   "problem_count": 0
+  },
+  {
+   "check": "A1/A2 common final checkpoint",
+   "ok": true,
+   "detail": "",
+   "problems": [],
+   "problem_count": 0
+  },
+  {
+   "check": "traces: every named trace is cached with a matching manifest",
+   "ok": true,
+   "detail": "23 traces",
+   "problems": [],
+   "problem_count": 0
+  },
+  {
+   "check": "task times and memory log",
+   "ok": true,
+   "detail": "23 task times; 852 memory samples",
+   "problems": [],
+   "problem_count": 0
+  }
+ ]
+}

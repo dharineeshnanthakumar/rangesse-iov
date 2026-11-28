@@ -33,6 +33,7 @@ class Report:
     lat: float
     lon: float
     rsu_id: int  # the RSU the first copy went to
+    road: str = ""  # the road type the vehicle was on: "urban" or "highway"
 
 
 def encode_position(lat: float, lon: float) -> bytes:
@@ -102,7 +103,8 @@ class SimVehicle:
             data = encode_position(lat, lon)
             p: Pending = self.client.record(now_ms, self.speed, data)
             self.client.send(p, here[0], radio)
-            report = Report(self.vid, p.seq, now_ms, self.speed, data, lat, lon, here[0])
+            road = self.layout.road(self.at, self.to)
+            report = Report(self.vid, p.seq, now_ms, self.speed, data, lat, lon, here[0], road)
         self.client.poll_acks(radio, here)
         self.client.resend_due(radio, here)
         return report

@@ -9,20 +9,29 @@ Vehicles, RSUs and the PCS talk through the same code paths as over HTTP (``Vehi
 ``RsuNode``, ``Ingest.flush``, ``LocationQuery``), with the network replaced by direct calls.
 Movement, speeds, sessions and faults come from one seeded generator, so a run is reproducible:
 keys, k_ack, HPKE ephemeral keys, handles and rids still use the CSPRNG, which changes bytes but
-never what happens.
+never what happens. A test-mode configuration with an rng_seed also seeds the PCS (handles,
+rids, index_ids, shuffles) and every RSU (flush_ids and shuffles), so that two runs give the
+same traces up to the envelope digests, which HPKE keeps random (SPEC-QUESTION 94).
+
+Replicas (SPEC-QUESTION 94, the shared A3 run): further PCS instances, each with its own
+configuration, state and storage, fed the same flushes. The vehicles and RSUs run once; the
+RSUs get the first PCS's acks, and every flush checks that all PCS instances gave each envelope
+the same ack status.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import random
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
+from rangesse import envelope
 from rangesse.config import Config
 from rangesse.crypto import HpkePrivateKey, MasterKeys, SigningKey
-from rangesse.envelope import AckStatus
+from rangesse.envelope import AckError, AckStatus, AuthFailed, OpenFailed
 from rangesse.pcs.core import PCS
 from rangesse.pcs.ingest import Ingest
 from rangesse.pcs.query import LocationQuery
@@ -77,6 +86,84 @@ class InProcessLink:
         return self._ingest.flush(self._entry, rsu_id, flush_id, envelopes)
 
 
+@dataclass
+class Replica:
+    """One PCS instance of a simulation: the first is the simulation's own."""
+
+    cfg: Config
+    state: PCSState
+    pcs: PCS
+    registry: Registry
+    ingest: Ingest
+    store: StorageAPI
+
+
+class ReplicasDisagree(AssertionError):
+    """Two PCS instances acked an envelope with different statuses."""
+
+
+class FanOutLink:
+    """RSU to PCS flush, delivered to every replica; the RSU gets the first one's acks. Each
+    envelope's ack status (or "no real ack") must be the same at every replica: the statuses
+    depend on the chain, not on batching, so a mismatch is a bug: the simulation
+    raises it after the tick."""
+
+    def __init__(
+        self,
+        replicas: Sequence[Replica],
+        entry: RsuEntry,
+        hpke: HpkePrivateKey,
+        disagreements: list[str],
+    ) -> None:
+        self._replicas, self._entry, self._hpke = replicas, entry, hpke
+        # The RSU treats any exception from its link as a failed flush, so a disagreement is
+        # recorded here and raised by the simulation after the tick
+        self._disagreements = disagreements
+
+    def _status(self, k_ack: bytes | None, d: bytes, ack: bytes) -> str:
+        if k_ack is None:
+            return "none"
+        try:
+            return envelope.open_ack(k_ack, d, ack).status.name
+        except AckError:
+            return "none"
+
+    def flush(self, rsu_id: int, flush_id: bytes, envelopes: Sequence[bytes]) -> list[bytes]:
+        acks = [r.ingest.flush(self._entry, rsu_id, flush_id, envelopes) for r in self._replicas]
+        keys: list[tuple[bytes | None, bytes]] = []
+        for wire in envelopes:
+            d = envelope.digest(wire)
+            try:
+                opened = envelope.open_envelope(
+                    wire, self._hpke, self._replicas[0].registry.active_key
+                )
+                keys.append((opened.body.k_ack, d))
+            except (OpenFailed, AuthFailed):
+                keys.append((None, d))
+        first = [self._status(k, d, a) for (k, d), a in zip(keys, acks[0], strict=True)]
+        for r, got in zip(self._replicas[1:], acks[1:], strict=True):
+            statuses = [self._status(k, d, a) for (k, d), a in zip(keys, got, strict=True)]
+            if statuses != first:
+                self._disagreements.append(
+                    f"RSU {rsu_id}: n_min={r.cfg.n_min} acked {statuses}, the first {first}"
+                )
+        return acks[0]
+
+
+class ClockSeededRandom(random.Random):
+    """Test mode only: a shuffle seeded by (seed, RSU, the simulated instant), so that each
+    fetch_unsent answer's order is the same whatever other queries ran before it (a stream
+    exported alone matches the same stream in a shared run)."""
+
+    def __init__(self, seed: int, rsu_id: int, clock: Callable[[], float]) -> None:
+        super().__init__(seed)
+        self._base, self._rsu, self._clock = seed, rsu_id, clock
+
+    def shuffle(self, x: list[object]) -> None:  # type: ignore[override]
+        self.seed(f"{self._base}/{self._rsu}/{round(self._clock() * 1_000_000)}")
+        super().shuffle(x)
+
+
 class InProcessFetcher:
     """PCS to RSU fetch_unsent as a direct call; ``down`` RSUs fail."""
 
@@ -124,7 +211,12 @@ class Simulation:
         store: StorageAPI | None = None,
         folder: Path | None = None,
         keys: MasterKeys | None = None,
+        replicas: Sequence[tuple[Config, StorageAPI]] = (),
+        trace_folder: Path | None = None,
     ) -> None:
+        """``replicas``: further PCS instances (configuration, storage), fed the same
+        flushes and ticked with the first (SPEC-QUESTION 94). ``trace_folder``: where the RSU
+        traces go (default ``folder``), so SQLite can sit on tmpfs and traces on disk."""
         self.cfg, self.settings = cfg, settings
         self.clock = SimClock(settings.start_ms)
         self.layout: Layout = grid(
@@ -140,39 +232,67 @@ class Simulation:
         def path(name: str) -> str | Path:
             return ":memory:" if folder is None else folder / name
 
-        self.state = PCSState(path("pcs.sqlite"))
-        self.pcs = PCS(
-            cfg,
-            MasterKeys.generate() if keys is None else keys,
-            self.state,
-            self.store,
-            clock_ms=self.clock.ms,
-            monotonic=lambda: 1000.0 + self.clock.seconds(),
-        )
-        self.registry = Registry(self.state, clock_ms=self.clock.ms)
+        master = MasterKeys.generate() if keys is None else keys
         self.hpke = HpkePrivateKey.generate()
-        self.ingest = Ingest(self.pcs, self.state, self.registry, self.hpke)
+        self.replicas: list[Replica] = []
+        for i, (rcfg, rstore) in enumerate([(cfg, self.store), *replicas]):
+            pstate = PCSState(path("pcs.sqlite" if i == 0 else f"pcs{i}.sqlite"))
+            pcs = PCS(
+                rcfg,
+                master,
+                pstate,
+                rstore,
+                clock_ms=self.clock.ms,
+                monotonic=lambda: 1000.0 + self.clock.seconds(),
+            )
+            registry = Registry(pstate, clock_ms=self.clock.ms)
+            ingest = Ingest(pcs, pstate, registry, self.hpke)
+            self.replicas.append(Replica(rcfg, pstate, pcs, registry, ingest, rstore))
+        first = self.replicas[0]
+        self.state, self.pcs, self.registry, self.ingest = (
+            first.state,
+            first.pcs,
+            first.registry,
+            first.ingest,
+        )
+        seeded = cfg.test_mode and cfg.rng_seed is not None
+        self.disagreements: list[str] = []  # replicas' ack statuses that differed
+        traces_at = trace_folder if trace_folder is not None else folder
 
         self.nodes: dict[int, RsuNode] = {}
         self.rsu_states: dict[int, RsuState] = {}
         self.traces: dict[int, RsuTrace] = {}
         self.spies: dict[int, list[FaultyRsu]] = {}
         for site in self.layout.rsus:
-            self.registry.register_rsu(
-                site.rsu_id, site.lat, site.lon, site.coverage_m, site.rsu_id
-            )
+            for r in self.replicas:
+                r.registry.register_rsu(
+                    site.rsu_id, site.lat, site.lon, site.coverage_m, site.rsu_id
+                )
             entry = self.registry.rsu(site.rsu_id)
             assert entry is not None
             trace = RsuTrace(
-                None if folder is None else folder / f"rsu{site.rsu_id}.jsonl",
+                None if traces_at is None else traces_at / f"rsu{site.rsu_id}.jsonl",
                 clock=lambda: settings.start_ms / 1000 + self.clock.seconds(),
             )
             rstate = RsuState(path(f"rsu{site.rsu_id}.sqlite"))
-            link = InProcessLink(self.ingest, entry)
+            link: InProcessLink | FanOutLink = (
+                InProcessLink(self.ingest, entry)
+                if len(self.replicas) == 1
+                else FanOutLink(self.replicas, entry, self.hpke, self.disagreements)
+            )
             fault = settings.faults.get(site.rsu_id)
             node: RsuNode
             if fault is None:
-                node = RsuNode(site.rsu_id, cfg, rstate, link, trace, self.clock.seconds)
+                rngs: dict[str, random.Random] = {}
+                if seeded:
+                    assert cfg.rng_seed is not None
+                    rngs = {
+                        "rng": random.Random(f"{cfg.rng_seed}/rsu/{site.rsu_id}"),  # noqa: S311
+                        "fetch_rng": ClockSeededRandom(
+                            cfg.rng_seed, site.rsu_id, self.clock.seconds
+                        ),
+                    }
+                node = RsuNode(site.rsu_id, cfg, rstate, link, trace, self.clock.seconds, **rngs)
             else:
                 node = FaultyRsu(
                     site.rsu_id,
@@ -205,17 +325,19 @@ class Simulation:
     def _new_client(self, i: int) -> Vehicle:
         vid = f"S{i:07d}".encode()
         key = SigningKey.generate()
-        self.registry.register_vehicle(vid, key.public_bytes())
+        for r in self.replicas:
+            r.registry.register_vehicle(vid, key.public_bytes())
         return Vehicle(vid, key, self.hpke.public_bytes(), self.cfg, clock=self.clock.seconds)
 
     # --- Running ----------------------------------------------------------------------
 
     def pcs_tick(self) -> None:
-        """What the PCS scheduler does each second (P2 §7.2, §7.3)."""
-        self.pcs.build_all()
-        self.pcs.consolidate()
-        self.pcs.collect_garbage()
-        self.ingest.check_gaps()
+        """What the PCS scheduler does each second (P2 §7.2, §7.3), at every replica."""
+        for r in self.replicas:
+            r.pcs.build_all()
+            r.pcs.consolidate()
+            r.pcs.collect_garbage()
+            r.ingest.check_gaps()
 
     def step(self, sending: bool = True) -> None:
         dt = self.settings.step_s
@@ -227,6 +349,8 @@ class Simulation:
                 self.reports.append(report)
         for node in self.nodes.values():
             node.tick()
+        if self.disagreements:
+            raise ReplicasDisagree("; ".join(self.disagreements))
         if now - self._last_pcs_tick >= 1.0:
             self._last_pcs_tick = now
             self.pcs_tick()
@@ -301,9 +425,11 @@ class Simulation:
 
     def close(self) -> None:
         self.query.close()
-        self.pcs.close()
+        for r in self.replicas:
+            r.pcs.close()
         for t in self.traces.values():
             t.close()
         for s in self.rsu_states.values():
             s.close()
-        self.state.close()
+        for r in self.replicas:
+            r.state.close()

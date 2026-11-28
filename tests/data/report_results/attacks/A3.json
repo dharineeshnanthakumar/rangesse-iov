@@ -1,0 +1,142 @@
+{
+  "started": "2026-11-26T22:36:04+0530",
+  "profile": "quick",
+  "git_commit": "c087b4a49bad992a4fe82210ff13807e10a1f7a6",
+  "python": "3.13.13",
+  "machine": "Linux-6.19.14-108.fc42.x86_64-x86_64-with-glibc2.41",
+  "seeds": [
+    1,
+    2
+  ],
+  "settings": {
+    "name": "quick",
+    "seeds": [
+      1,
+      2
+    ],
+    "a1_grid": 2,
+    "a1_vehicles": 8,
+    "a1_seconds": 300.0,
+    "a1_queries": 60,
+    "a1_workloads": [
+      "uniform",
+      "fixed:10",
+      "realistic_limits"
+    ],
+    "a1_variant_workloads": [
+      "uniform"
+    ],
+    "a1_checkpoints": [
+      10,
+      30
+    ],
+    "a1_nk": [
+      4,
+      2
+    ],
+    "a3_nk": [
+      [
+        1,
+        1
+      ],
+      [
+        16,
+        3
+      ]
+    ],
+    "a3_main": [
+      2,
+      8,
+      400.0,
+      60.0
+    ],
+    "a3_sparse": [
+      3,
+      3,
+      400.0,
+      10.0
+    ],
+    "a3_queries": 60,
+    "a3_workloads": [
+      "realistic_limits"
+    ],
+    "a3_targets": 40,
+    "a6c_fleets": [
+      4,
+      8
+    ],
+    "a6c_grid": 2,
+    "a6c_seconds": 300.0,
+    "prior_seconds": 300.0
+  },
+  "notes": [
+    "The simulation makes no deletes, so the deletion leakage of spec \u00a710 (deletion counts, purge sets, pending-deletion records under rekeying) is not evaluated."
+  ],
+  "limit_thresholds": [
+    50,
+    100,
+    110,
+    120
+  ],
+  "speeding": "over the posted limit (50 km/h urban, 100 km/h highway); variant 'rare': >= 100 km/h",
+  "a3_granted_fields": [
+    "area",
+    "index_ids",
+    "k_min",
+    "n_min",
+    "presence_s",
+    "report_interval_s",
+    "road_speeding_rate",
+    "speed_quantiles",
+    "speeding_kmh",
+    "window_end_s",
+    "window_start_s",
+    "workload_shape",
+    "workload_thresholds",
+    "workload_touch_profile"
+  ],
+  "a3_rates": {
+    "1/main/(1, 1)": {
+      "urban": 0.035398230088495575,
+      "highway": 0.0425531914893617,
+      "rare": 0.0125
+    },
+    "1/main/(16, 3)": {
+      "urban": 0.035398230088495575,
+      "highway": 0.0425531914893617,
+      "rare": 0.0125
+    },
+    "1/sparse/(1, 1)": {
+      "urban": 0.03821656050955414,
+      "highway": 0.13043478260869565,
+      "rare": 0.016666666666666666
+    },
+    "1/sparse/(16, 3)": {
+      "urban": 0.03821656050955414,
+      "highway": 0.13043478260869565,
+      "rare": 0.016666666666666666
+    },
+    "2/main/(1, 1)": {
+      "urban": 0.025806451612903226,
+      "highway": 0.4,
+      "rare": 0.0125
+    },
+    "2/main/(16, 3)": {
+      "urban": 0.025806451612903226,
+      "highway": 0.4,
+      "rare": 0.0125
+    },
+    "2/sparse/(1, 1)": {
+      "urban": 0.056179775280898875,
+      "highway": 0.0,
+      "rare": 0.0
+    },
+    "2/sparse/(16, 3)": {
+      "urban": 0.056179775280898875,
+      "highway": 0.0,
+      "rare": 0.0
+    }
+  },
+  "attack": "A3",
+  "runtime_s": 20.9
+}

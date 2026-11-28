@@ -37,6 +37,8 @@ demo/phase2/
 traces/
 results/**/*.jsonl
 results/tmp/
+results/attacks/traces/
+results/attacks/tmp/
 
 # Reference papers kept next to the code, not part of the project
 /3167971.md

@@ -3,6 +3,11 @@
 Envelopes and acks are opaque byte strings, named by their digest. Nothing here parses them.
 At most one flush is outstanding (SPEC-QUESTION 49). Every method is one transaction, so an
 RSU restart loses nothing it has not been told it may delete.
+
+Held envelopes are listed in arrival order (SPEC-QUESTION 94). The RSU shuffles every list it
+sends, so the order only fixes what the shuffle starts from: arrival order, unlike the digest
+order used before, does not depend on HPKE's random ephemeral keys, so a seeded test run is
+reproducible.
 """
 
 from __future__ import annotations
@@ -22,7 +27,8 @@ CREATE TABLE IF NOT EXISTS envelopes (
     digest BLOB PRIMARY KEY,
     body BLOB NOT NULL,
     arrived REAL NOT NULL,
-    flush_id BLOB
+    flush_id BLOB,
+    arrival INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS envelopes_flush ON envelopes (flush_id);
 CREATE TABLE IF NOT EXISTS flush (
@@ -58,6 +64,11 @@ class RsuState:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.executescript(_SCHEMA)
+        columns = {r[1] for r in self._conn.execute("PRAGMA table_info(envelopes)")}
+        if "arrival" not in columns:  # a state file from before SPEC-QUESTION 94
+            self._conn.execute(
+                "ALTER TABLE envelopes ADD COLUMN arrival INTEGER NOT NULL DEFAULT 0"
+            )
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -79,9 +90,10 @@ class RsuState:
     def add(self, digest: bytes, body: bytes, now: float) -> bool:
         """Store an envelope unless its digest is already held. True if it was new."""
         with self._tx() as db:
+            # Numbered after every envelope still held, so held ones keep their arrival order
             cur = db.execute(
-                "INSERT OR IGNORE INTO envelopes (digest, body, arrived, flush_id) "
-                "VALUES (?, ?, ?, NULL)",
+                "INSERT OR IGNORE INTO envelopes (digest, body, arrived, flush_id, arrival) "
+                "VALUES (?, ?, ?, NULL, (SELECT COALESCE(MAX(arrival), 0) + 1 FROM envelopes))",
                 (digest, body, now),
             )
             return cur.rowcount > 0
@@ -101,7 +113,8 @@ class RsuState:
             if row is None:
                 return None
             envs = self._conn.execute(
-                "SELECT digest, body FROM envelopes WHERE flush_id = ? ORDER BY digest", (row[0],)
+                "SELECT digest, body FROM envelopes WHERE flush_id = ? ORDER BY arrival, digest",
+                (row[0],),
             ).fetchall()
         return Outstanding(row[0], row[1], row[2], [(d, b) for d, b in envs])
 
@@ -168,7 +181,9 @@ class RsuState:
     def held(self) -> list[tuple[bytes, bytes]]:
         """Every held envelope, waiting or in the outstanding flush: (digest, body)."""
         with self._lock:
-            rows = self._conn.execute("SELECT digest, body FROM envelopes").fetchall()
+            rows = self._conn.execute(
+                "SELECT digest, body FROM envelopes ORDER BY arrival, digest"
+            ).fetchall()
         return [(d, b) for d, b in rows]
 
     def counts(self) -> dict[str, int]:

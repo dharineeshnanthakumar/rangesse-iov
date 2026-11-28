@@ -1,4 +1,46 @@
-# rangesse
+# Range-Searchable Encryption for the Internet of Vehicles with Untrusted Edges
+
+`rangesse` is a research prototype of dynamic range-searchable encryption for vehicle data.
+Vehicles seal speed reports to a trusted private cloud server (PCS) through untrusted roadside
+units (RSUs). The PCS batches them per region, builds encrypted range indexes
+(Logarithmic-SRC-i1 per batch, merged log-structured) and stores them on an untrusted cloud,
+which answers range queries without seeing the values. The repository has the protocol
+implementation and services, a simulator, a performance benchmark (E1–E8), a leakage-based
+attack evaluation (A1–A6) and a ProVerif model of the ingest protocol.
+
+## Quick start
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/pytest -q                                               # tests
+
+# Benchmarks E1-E8 (about 2.5 h), then the HTML report
+systemd-inhibit --what=sleep:idle .venv/bin/python -m rangesse.eval.bench --full
+.venv/bin/python -m rangesse.eval.report
+
+# Attack evaluation A1-A6 (several hours; --estimate prints the plan), then its check
+.venv/bin/python -m rangesse.attacks.runner --full
+.venv/bin/python -m rangesse.attacks.consistency
+
+# Formal model (needs ProVerif 2.05 on PATH, or PROVERIF=/path/to/proverif)
+formal/run.sh
+```
+
+Where things are:
+- **Specs and design:** [`docs/SPEC.md`](docs/SPEC.md) (protocol),
+  [`docs/SPEC_PHASE2.md`](docs/SPEC_PHASE2.md) (vehicles, RSUs, k-anonymous batching),
+  [`docs/ATTACKS.md`](docs/ATTACKS.md) (attack evaluation), [`docs/SECURITY.md`](docs/SECURITY.md)
+  (security analysis), [`docs/TRACE_FORMAT.md`](docs/TRACE_FORMAT.md), and the decisions log
+  [`QUESTIONS.md`](QUESTIONS.md).
+- **Results:** [`results/SUMMARY.md`](results/SUMMARY.md) and `results/report.html` (benchmarks;
+  run notes in [`results/RUN_NOTES.md`](results/RUN_NOTES.md)),
+  [`results/attacks/RESULTS.md`](results/attacks/RESULTS.md) (attacks),
+  [`formal/RESULTS.md`](formal/RESULTS.md) (ProVerif).
+
+The rest of this file is the detailed reference.
+
+## Overview
 
 Research prototype of a dynamic, range-searchable encrypted store
 (Logarithmic-SRC-i1 per batch + log-structured merging). Protocol: [`docs/SPEC.md`](docs/SPEC.md).
@@ -6,7 +48,8 @@ Open spec questions: [`QUESTIONS.md`](QUESTIONS.md).
 
 Status: **M7** (config, crypto, encodings, TDAG, encrypted dictionary, storage backends and the
 trace, batch index, PCS core with consolidation and crash recovery, HTTP services, scheduler and
-clients, data generator, evaluation harness and trace export). Attacks are a separate task.
+clients, data generator, evaluation harness and trace export), then the attack evaluation
+(`rangesse/attacks`) and the ProVerif model (`formal/`).
 
 **Phase 2** (branch `phase2`, spec [`docs/SPEC_PHASE2.md`](docs/SPEC_PHASE2.md)): vehicles seal
 records to the PCS and send them through untrusted RSUs; the PCS checks every envelope, stages
@@ -31,7 +74,7 @@ present.
 Keep the databases on real storage, not tmpfs: there SQLite's fsync is free and insert and build
 times come out optimistic. `--full` runs about 2.5 hours of active time; on a laptop, stop it
 from suspending: `systemd-inhibit --what=sleep:idle .venv/bin/python -m rangesse.eval.bench --full`.
-The committed full results ran with three suspends; see `results/RUN_NOTES.md`.
+The committed full results (27–28 Nov 2026) ran without suspends; see `results/RUN_NOTES.md`.
 
 | Id | Measures |
 | --- | --- |

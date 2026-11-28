@@ -46,3 +46,13 @@ results/attacks/tmp/
 /survey_2017.md
 /Lightweight_Multi-Keyword_Ranking_Searchable_Encryption_for_Internet_of_Vehicles.md
 /Traceable_and_Revocable_Dynamic_Searchable_Symmetric_Encryption_With_Forward_Privacy_and_Conjunctive_Query_for_Internet_of_Vehicles.md
+
+# Attack-run scratch logs kept locally (the committed logs in results/attacks/logs/ stay tracked)
+results/attacks/logs/a1final.*
+results/attacks/logs/check_a1_seed1.*
+results/attacks/logs/full.failed-launch.log
+results/attacks/logs/full.log
+results/attacks/logs/full.pid
+results/attacks/logs/full.started
+results/attacks/logs/full_launch.py
+results/attacks/logs/full_watch.sh

@@ -1,4 +1,4 @@
-# Attack Evaluation Specification (v0.1.5)
+# Attack Evaluation Specification (v0.1.6)
 
 Nov 26, 2026 · @Saran Prithvick
 
@@ -232,3 +232,5 @@ v0.1.3: never-fetched records get the prior median (#85); interval-averaged quan
 v0.1.4: speeding defined against the posted limit, stratified targets, and a sparse area type for A3; confident negatives with their error rate; at least about 500 links for A6c (#88–#90). Sections 5 and 6.
 
 v0.1.5: ground truth for speeding is any record over its own road's limit, with road type recorded per report (#91); several query streams share one simulation, each exported as if asked alone, and queries no longer move the simulation clock (#92); the sparse area type redefined (#93); full runs use leakage-only traces validated field for field against the real system, with the real-crypto path the default everywhere else (#94); A1/A2 on 3 seeds with Student-t 95% intervals and checkpoints within each stream; sparse settings that build too few indexes are reported with their indexing delays instead of attacked. Sections 5, 6 and 7.
+
+v0.1.6: A3 revised after the diagnostic. The baseline is P(speeding | road type, m) fitted on the public calibration simulation, with AUC reported beside accuracy (#95). Confident negatives are dropped: under local I1 mode no search returns empty, and with past windows the rule is unsound (#96). The attacker uses every index that ever held the area's records in W, from the cloud's own log, scores each index's own evidence, and combines over V's candidate indexes by presence overlap; an upper bound that knows V's indexes is reported beside it (#97). Section 5.

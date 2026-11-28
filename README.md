@@ -31,8 +31,7 @@ Where things are:
 - **Specs and design:** [`docs/SPEC.md`](docs/SPEC.md) (protocol),
   [`docs/SPEC_PHASE2.md`](docs/SPEC_PHASE2.md) (vehicles, RSUs, k-anonymous batching),
   [`docs/ATTACKS.md`](docs/ATTACKS.md) (attack evaluation), [`docs/SECURITY.md`](docs/SECURITY.md)
-  (security analysis), [`docs/TRACE_FORMAT.md`](docs/TRACE_FORMAT.md), and the decisions log
-  [`QUESTIONS.md`](QUESTIONS.md).
+  (security analysis), [`docs/TRACE_FORMAT.md`](docs/TRACE_FORMAT.md)
 - **Results:** [`results/SUMMARY.md`](results/SUMMARY.md) and `results/report.html` (benchmarks;
   run notes in [`results/RUN_NOTES.md`](results/RUN_NOTES.md)),
   [`results/attacks/RESULTS.md`](results/attacks/RESULTS.md) (attacks),
@@ -44,7 +43,6 @@ The rest of this file is the detailed reference.
 
 Research prototype of a dynamic, range-searchable encrypted store
 (Logarithmic-SRC-i1 per batch + log-structured merging). Protocol: [`docs/SPEC.md`](docs/SPEC.md).
-Open spec questions: [`QUESTIONS.md`](QUESTIONS.md).
 
 Status: **M7** (config, crypto, encodings, TDAG, encrypted dictionary, storage backends and the
 trace, batch index, PCS core with consolidation and crash recovery, HTTP services, scheduler and
@@ -197,7 +195,6 @@ python3 -m venv .venv
 ## Phase 2
 
 Spec: [`docs/SPEC_PHASE2.md`](docs/SPEC_PHASE2.md) ("P2 §x"; "P1 §x" is `docs/SPEC.md`).
-Questions #42 onwards in [`QUESTIONS.md`](QUESTIONS.md).
 
 | Package | What |
 | --- | --- |
